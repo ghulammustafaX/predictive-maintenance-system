@@ -93,8 +93,8 @@ class WindowTests(unittest.TestCase):
                 def committed(self, partition): return 0
                 def close(self): pass
             class Producer:
-                def flush(self): pass
-                def close(self): pass
+                def flush(self, timeout=None): pass
+                def close(self, timeout=None): pass
             consumer = Consumer()
             def process(value):
                 if value == failure: raise TimeoutError('delivery unconfirmed')
@@ -106,7 +106,7 @@ class WindowTests(unittest.TestCase):
                  patch('ml.prediction.service.KafkaProducer', return_value=Producer()):
                 worker.start_consumer()
             self.assertEqual([list(c.values())[0].offset for c in consumer.commits], list(range(1, failure + 1)))
-            self.assertIn('delivery unconfirmed', worker._consumer_error)
+            self.assertEqual('process record: TimeoutError', worker._consumer_error)
 
 
 if __name__ == '__main__': unittest.main()

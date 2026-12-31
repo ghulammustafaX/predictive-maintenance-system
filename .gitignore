@@ -482,3 +482,7 @@ simulator/data/cmapss/
 simulator/data/ims/
 
 commands.md
+
+# Keep the Module 06 lifecycle regression tests visible to Git.
+!tests/test_module06_phase2a10_characterization.py
+!tests/test_module06_phase2a11_cleanup.py
