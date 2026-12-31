@@ -8,7 +8,7 @@ import re
 from urllib.request import urlopen
 import threading
 from collections import OrderedDict, deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,39 @@ def _messages_until_stopped(consumer: KafkaConsumer, stop: threading.Event):
             if stop.is_set():
                 return
             yield message
+
+
+def _observe_initial_position(consumer, topic, observer):
+    """Observe the iterator's own poll before it advances offsets to yield records."""
+    poll = consumer.poll
+
+    def observed_poll(*args, **kwargs):
+        if kwargs.get("update_offsets") is not False:
+            raise RuntimeError("Kafka iterator does not expose a non-advancing poll")
+        records = poll(*args, **kwargs)
+        assigned = consumer.assignment()
+        if not assigned:
+            return records
+        partition = TopicPartition(topic, 0)
+        if assigned != {partition}:
+            raise RuntimeError("Unexpected prediction consumer assignment")
+        position = consumer.position(partition, timeout_ms=1000)
+        if position is None:
+            if records:
+                raise RuntimeError("Prediction position unavailable before delivery")
+            return records
+        committed = consumer.committed(partition, timeout_ms=1000)
+        beginning = consumer.beginning_offsets([partition])[partition]
+        end = consumer.end_offsets([partition])[partition]
+        if consumer.assignment() != assigned or consumer.position(partition, timeout_ms=1000) != position:
+            raise RuntimeError("Prediction position changed during observation")
+        observer({"assignment": [[topic, 0]], "position": position, "committed": committed,
+                  "begin": beginning, "end": end,
+                  "collected_at": datetime.now(timezone.utc).isoformat()})
+        consumer.poll = poll
+        return records
+
+    consumer.poll = observed_poll
 
 
 class PredictionRequest(BaseModel):
@@ -326,10 +359,11 @@ class PredictionService:
             self.publish_prediction(payload)
         return rul
 
-    def start_consumer(self) -> None:
+    def start_consumer(self, *, initial_observer=None) -> None:
         self._consumer_error = None
         self._consumer_ready.clear()
         checkpoint = None
+        operation = "initialize consumer"
         try:
             checkpoint_path = os.getenv("PREDICTION_CHECKPOINT_PATH")
             if not checkpoint_path:
@@ -346,6 +380,7 @@ class PredictionService:
                 auto_offset_reset="latest",
                 enable_auto_commit=False,
                 consumer_timeout_ms=1000,
+                **({"request_timeout_ms": 15000} if initial_observer is not None else {}),
                 value_deserializer=lambda value: json.loads(value.decode("utf-8")),
             )
             self.consumer.subscribe([self.input_topic], listener=_StopOnRevocation(self))
@@ -354,13 +389,16 @@ class PredictionService:
                 value_serializer=lambda value: json.dumps(value).encode("utf-8"),
                 acks="all",
             )
-            self._stop.clear()
             reconciled = False
             previous_offset = None
+            if initial_observer is not None:
+                _observe_initial_position(self.consumer, self.input_topic, initial_observer)
+            operation = "read input"
             for message in _messages_until_stopped(self.consumer, self._stop):
                 if self._stop.is_set():
                     break
                 try:
+                    operation = "validate input position"
                     partition = TopicPartition(message.topic, message.partition)
                     if (self.consumer.partitions_for_topic(self.input_topic) != {message.partition}
                             or self.consumer.assignment() != {partition}):
@@ -380,39 +418,49 @@ class PredictionService:
                             if committed == offset:
                                 if message.offset != offset or self._record_hash(message.value) != snapshot.get("record_sha256"):
                                     raise CheckpointError("uncommitted checkpoint record is missing or changed")
+                                operation = "repair input commit"
                                 self.consumer.commit({partition: OffsetAndMetadata(offset + 1, None, -1)})
                                 previous_offset = offset
                                 reconciled = True
                                 self._consumer_ready.set()
+                                operation = "read input"
                                 continue
                             previous_offset = offset
                         reconciled = True
                         self._consumer_ready.set()
                     if message.offset != previous_offset + 1:
                         raise CheckpointError("unexpected input offset; refusing to skip records")
+                    operation = "process record"
                     self.process_record(message.value)
+                    operation = "validate assignment"
                     if self.consumer.assignment() != {partition}:
                         raise CheckpointError("partition revoked before checkpoint")
+                    operation = "save checkpoint"
                     checkpoint.save(self._checkpoint_snapshot(message))
+                    operation = "commit input offset"
                     self.consumer.commit({partition: OffsetAndMetadata(message.offset + 1, None, -1)})
                     previous_offset = message.offset
+                    operation = "read input"
                 except Exception:
                     self.windows.clear()
                     self.last_cycles.clear()
                     self.last_metadata.clear()
-                    logger.exception("Prediction failed; stopping before later offsets")
                     raise
         except Exception as exc:
-            if not self._stop.is_set():
-                self._consumer_error = str(exc)
-                logger.exception("Prediction consumer failed to start")
+            # Client exceptions can contain connection parameters or record contents.
+            self._consumer_error = f"{operation}: {type(exc).__name__}"
+            if type(exc) is CheckpointError and exc.args in (
+                ("checkpoint mode requires exactly one assigned topic partition",),
+                ("cannot start beyond offset zero without a checkpoint",),
+                ("checkpoint and committed offset do not agree",),
+            ):
+                self._consumer_error += f" ({exc.args[0]})"
+            logger.error("Prediction consumer failed: %s", self._consumer_error)
         finally:
             self._consumer_ready.clear()
-            try:
-                self.close()
-            finally:
-                if checkpoint is not None:
-                    checkpoint.close()
+            cleanup_errors = self._close_resources(checkpoint)
+            if self._consumer_error is None and cleanup_errors:
+                self._consumer_error = cleanup_errors[0]
 
     def readiness_status(self) -> dict[str, object]:
         model_loaded = self.engine is not None
@@ -442,19 +490,47 @@ class PredictionService:
             "reason": self._consumer_error if self._consumer_error and not ready else None,
         }
 
-    def start_background(self) -> None:
-        self._thread = threading.Thread(target=self.start_consumer, daemon=True)
-        self._thread.start()
+    def start_background(self) -> threading.Thread:
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError("Prediction consumer already running")
+        # Clear before starting so an early shutdown request cannot be lost.
+        self._stop.clear()
+        thread = threading.Thread(target=self.start_consumer, daemon=True)
+        self._thread = thread
+        thread.start()
+        return thread
+
+    def _close_resources(self, checkpoint=None) -> list[str]:
+        self._stop.set()
+        errors = []
+
+        def attempt(operation, action, **kwargs):
+            try:
+                result = action(**kwargs)
+            except Exception as exc:
+                diagnostic = f"{operation}: {type(exc).__name__}"
+            else:
+                if operation != "producer.flush" or result is None or (type(result) is int and result == 0):
+                    return
+                diagnostic = "producer.flush: unresolved flush result"
+            errors.append(diagnostic)
+            logger.error("Prediction cleanup failed: %s", diagnostic)
+
+        if self.producer is not None:
+            attempt("producer.flush", self.producer.flush, timeout=10)
+            attempt("producer.close", self.producer.close, timeout=10)
+        if self.consumer is not None:
+            attempt("consumer.close", self.consumer.close)
+        if self.influx is not None:
+            attempt("influx.close", self.influx.close)
+        if checkpoint is not None:
+            attempt("checkpoint.close", checkpoint.close)
+        return errors
 
     def close(self) -> None:
-        self._stop.set()
-        if self.producer is not None:
-            self.producer.flush()
-            self.producer.close()
-        if self.consumer is not None:
-            self.consumer.close()
-        if self.influx is not None:
-            self.influx.close()
+        errors = self._close_resources()
+        if errors:
+            raise RuntimeError(", ".join(errors))
 
 
 def build_request_prediction(
