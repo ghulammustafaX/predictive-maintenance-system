@@ -1,0 +1,9 @@
+.git
+.venv
+__pycache__
+*.pyc
+frontend
+backend
+docs
+ml/saved
+ml/saved_v1_pre_leakage_fix

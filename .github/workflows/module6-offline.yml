@@ -40,6 +40,7 @@ jobs:
             tests/module06_dataset_validation_checks.py \
             tests/module06_checkpoint_evaluation_checks.py \
             tests/module06_compose_guard_checks.py \
+            tests/module06_harness_checks.py \
             tests/test_prediction_contiguity.py \
             tests/test_prediction_checkpoint.py \
             tests/test_sequence_validation.py \

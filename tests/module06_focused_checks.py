@@ -306,8 +306,8 @@ def test_nonfinite_record_does_not_commit_or_persist(tmp_path, monkeypatch, orde
         def committed(self, partition): return 0
         def close(self): pass
     class Producer:
-        def flush(self): pass
-        def close(self): pass
+        def flush(self, timeout=None): pass
+        def close(self, timeout=None): pass
     consumer = Consumer()
     path = tmp_path / 'state.sqlite'
     with patch.dict('os.environ', {'PREDICTION_CHECKPOINT_PATH':str(path)}), \

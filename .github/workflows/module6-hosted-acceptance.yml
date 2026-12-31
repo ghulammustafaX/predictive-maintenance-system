@@ -1,0 +1,103 @@
+name: Module 06 hosted acceptance review
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Full immutable commit to review
+        required: true
+        type: string
+      artifact_id:
+        description: Approved immutable GitHub Actions artifact ID
+        required: true
+        type: string
+      archive_sha256:
+        description: Approved artifact archive SHA-256
+        required: true
+        type: string
+      approval_reference:
+        description: Owner approval record reference
+        required: true
+        type: string
+permissions: {}
+jobs:
+  authorization-check:
+    if: github.ref_protected && github.sha == inputs.reviewed_sha
+    environment: module06-hosted-acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Confirm fail-closed preparation
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+          APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
+        shell: bash
+        run: |
+          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ && "$REVIEWED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$APPROVAL_REFERENCE" =~ ^[A-Za-z0-9._/-]{1,120}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          echo 'INCOMPLETE: hosted execution is disabled'
+          exit 2
+      - name: Hosted trial entry point (disabled)
+        if: ${{ false }}
+        run: python tests/module06_hosted_entry.py --execute
+
+  hosted-trial:
+    # Pending separate owner approval. Code gate also defaults to closed.
+    if: ${{ false && github.ref_protected && github.sha == inputs.reviewed_sha }}
+    environment: module06-hosted-acceptance
+    runs-on: [self-hosted, linux, pms-m6-isolated]
+    timeout-minutes: 25
+    # Owner must separately approve contents: read and actions: read for this job.
+    permissions: {}
+    concurrency:
+      group: module06-exclusive-hosted-runner
+      cancel-in-progress: false
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      M6_APPROVAL_JSON: ${{ vars.M6_APPROVAL_JSON }}
+      M6_ARTIFACT_ID: ${{ inputs.artifact_id }}
+      M6_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      M6_APPROVAL_REFERENCE: ${{ inputs.approval_reference }}
+      M6_DOCKER_BINARY: ${{ vars.M6_DOCKER_BINARY }}
+    steps:
+      - name: Check out the immutable reviewed revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.reviewed_sha }}
+          persist-credentials: false
+      - name: Check protected owner approval before retrieval
+        run: python3 -B tests/module06_hosted_entry.py --check-approval
+      - name: Retrieve the approved immutable artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$M6_ARTIFACT_ID"
+          curl --fail --silent --show-error --max-time 30 --max-filesize 16384 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$url" --output "$RUNNER_TEMP/module06-artifact.json"
+          python3 -B tests/module06_hosted_entry.py --check-approval \
+            --artifact-metadata "$RUNNER_TEMP/module06-artifact.json"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 90 --max-filesize 10000000 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$url/zip" --output "$RUNNER_TEMP/module06-archive.zip"
+      - name: Verify archive and run the isolated trials
+        shell: bash
+        run: |
+          python3 -B tests/module06_hosted_entry.py --execute \
+            --artifact-metadata "$RUNNER_TEMP/module06-artifact.json" \
+            --archive "$RUNNER_TEMP/module06-archive.zip" \
+            --evidence "$RUNNER_TEMP/module06-evidence" \
+            --docker-binary "$M6_DOCKER_BINARY"
+      - name: Preserve bounded evidence without the model bundle
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: module06-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/module06-evidence/
+          retention-days: 14
+          if-no-files-found: ignore

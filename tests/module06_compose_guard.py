@@ -135,7 +135,9 @@ def validate_config(config, project, group, model, scalers, repo):
         'PREDICTION_CHECKPOINT_PATH':'/checkpoint/state.sqlite', 'RUL_CHECKPOINT_PATH':'/model/lstm_raw_20260626T082955Z.pt',
         'PREPROCESSING_ARTIFACT_DIR':'/scalers', 'INFLUXDB_URL':'http://influx:8086',
         'INFLUXDB_TOKEN':'m6-test-token-only', 'INFLUXDB_ORG':'m6-test-org', 'INFLUXDB_BUCKET':'m6-test-bucket'}
-    if services['worker']['environment'] != worker_env or services['probe']['environment'] != {'M6_GROUP':group}:
+    probe_env = {'M6_GROUP':group, 'INFLUXDB_URL':'http://influx:8086',
+        'INFLUXDB_TOKEN':'m6-test-token-only', 'INFLUXDB_ORG':'m6-test-org', 'INFLUXDB_BUCKET':'m6-test-bucket'}
+    if services['worker']['environment'] != worker_env or services['probe']['environment'] != probe_env:
         fail('unexpected worker or probe configuration')
     for name in ('worker', 'probe'):
         service = services[name]

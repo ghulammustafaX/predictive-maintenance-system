@@ -136,8 +136,8 @@ def test_existing_offset_without_checkpoint_stops(tmp_path):
         def commit(self, offsets): raise AssertionError('must not commit')
         def close(self): pass
     class Producer:
-        def flush(self): pass
-        def close(self): pass
+        def flush(self, timeout=None): pass
+        def close(self, timeout=None): pass
     worker = configured(); worker.kafka_servers = 'unused'
     worker._consumer_ready, worker._stop = threading.Event(), threading.Event()
     worker.influx, worker.influx_write = None, object()
@@ -184,8 +184,8 @@ def test_failed_output_or_commit_replays_without_missing_prediction(tmp_path, fa
         def close(self): pass
 
     class Producer:
-        def flush(self): pass
-        def close(self): pass
+        def flush(self, timeout=None): pass
+        def close(self, timeout=None): pass
 
     current_worker = [None]
     def execute(worker, consumer):

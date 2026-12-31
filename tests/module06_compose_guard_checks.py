@@ -33,7 +33,7 @@ def rendered(tmp_path):
                             {'type':'bind','source':str(model),'target':'/model/lstm_raw_20260626T082955Z.pt','read_only':True},
                             {'type':'bind','source':str(scalers),'target':'/scalers','read_only':True}]
         return value
-    config = {'name':project, 'services':{'zookeeper':zk,'kafka':kafka,'topic-init':init,'influx':influx,'worker':app('worker',worker_env),'probe':app('probe',{'M6_GROUP':group})},
+    config = {'name':project, 'services':{'zookeeper':zk,'kafka':kafka,'topic-init':init,'influx':influx,'worker':app('worker',worker_env),'probe':app('probe',{'M6_GROUP':group, 'INFLUXDB_URL':'http://influx:8086', 'INFLUXDB_TOKEN':'m6-test-token-only', 'INFLUXDB_ORG':'m6-test-org', 'INFLUXDB_BUCKET':'m6-test-bucket'})},
               'volumes':{n:{'name':f'{project}_{n}'} for n in ('checkpoint','influx-data','influx-config')},
               'networks':{'default':{'name':f'{project}_default','internal':True,'ipam':{}}}}
     config['services']['worker']['depends_on'] = {'topic-init':{'condition':'service_completed_successfully','required':True}, 'influx':{'condition':'service_healthy','required':True}}
@@ -75,7 +75,7 @@ def test_unrelated_project_resources_do_not_collide(monkeypatch):
 @pytest.mark.parametrize('case', ['project','group','port','host_network','external_network','non_internal_network',
     'external_volume','volume_driver','production_broker','production_topic','production_group','bad_checkpoint',
     'model_writeable','scaler_source','probe_checkpoint_writeable','extra_mount','extra_service','worker_entrypoint',
-    'foreign_image','foreign_build','init_command','healthcheck','health_timeout','influx_mount','influx_url','external_secret','dependency'])
+    'foreign_image','foreign_build','init_command','healthcheck','health_timeout','influx_mount','influx_url','probe_influx_url','external_secret','dependency'])
 def test_unsafe_configuration_is_rejected(rendered, case):
     config, project, group, model, scalers, repo = copy.deepcopy(rendered)
     s = config['services']
@@ -104,6 +104,7 @@ def test_unsafe_configuration_is_rejected(rendered, case):
     elif case == 'health_timeout': s['kafka']['healthcheck']['timeout'] = '24h'
     elif case == 'influx_mount': s['influx']['volumes'][0]['source'] = 'production'
     elif case == 'influx_url': s['worker']['environment']['INFLUXDB_URL'] = 'http://pms-influxdb:8086'
+    elif case == 'probe_influx_url': s['probe']['environment']['INFLUXDB_URL'] = 'http://pms-influxdb:8086'
     elif case == 'external_secret': config['secrets'] = {'production': {'external':True}}
     elif case == 'dependency': s['worker']['depends_on'] = {}
     with pytest.raises(ValueError):

@@ -96,6 +96,10 @@ services:
     command: ['python', '/app/tests/module06_integration_probe.py']
     environment:
       M6_GROUP: ${M6_GROUP:?M6_GROUP required}
+      INFLUXDB_URL: http://influx:8086
+      INFLUXDB_TOKEN: m6-test-token-only
+      INFLUXDB_ORG: m6-test-org
+      INFLUXDB_BUCKET: m6-test-bucket
     volumes:
       - checkpoint:/checkpoint:ro
       - type: bind
