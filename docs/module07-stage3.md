@@ -1,0 +1,9 @@
+# Module 07 Stage 3 anomaly-to-alert bridge
+
+The anomaly detection endpoint automatically promotes newly persisted open high and critical events. Low and medium events remain available for manual promotion. Each alert preserves the source anomaly ID and the dataset, unit, run, cycle, and severity. Its message includes the sensor, detection method, reading, and score. Creation writes an alert audit entry. The existing manual promotion endpoint keeps its roles and response shape.
+
+Automatic promotion runs in the same transaction as Stage 2 anomaly logging. Alert or audit write failures roll back that transaction so detection can be retried. Manual promotion uses the same run lock and alert creation logic. A replay returns an already linked alert, including alerts created by the previous manual route. Alerts and audits use the existing tables. No migrations or notification delivery are required.
+
+The bridge uses the existing run-level anomaly deduplication key and ALERT_COOLDOWN_MINUTES. Active and recently resolved anomaly alerts block equivalent promotions. Critical events can escalate past an active or recently resolved lower-severity alert, but an active or recently resolved critical alert blocks further critical alerts for that run. Automatic batches consider critical events before high events. Stage 2 suppression still decides which events are persisted, and previously logged events remain eligible for manual promotion.
+
+Detection responses add alerts_created and alert_promotions. Each considered event reports created, existing, or dedup_or_cooldown. Outcomes with an alert include its ID.

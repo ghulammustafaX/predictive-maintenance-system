@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -25,6 +25,11 @@ def _now() -> datetime:
     # being consistently naive-UTC everywhere works correctly on BOTH,
     # which matters since dev uses SQLite and prod uses Postgres.
     return datetime.utcnow()
+
+
+def _event_now() -> datetime:
+    """Keep anomaly and alert timestamps in the existing naive UTC storage format."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _uuid() -> str:
@@ -147,7 +152,7 @@ class AnomalyRecord(Base):
     severity:         Mapped[str]           = mapped_column(String, nullable=False)   # "low"|"medium"|"high"|"critical"
     score:            Mapped[float]         = mapped_column(nullable=False)
     status:           Mapped[str]           = mapped_column(String, default="open")   # "open" | "resolved"
-    created_at:       Mapped[datetime]      = mapped_column(DateTime(), default=_now)
+    created_at:       Mapped[datetime]      = mapped_column(DateTime(), default=_event_now)
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +174,7 @@ class Alert(Base):
     message:          Mapped[str]           = mapped_column(String, nullable=False)
     status:           Mapped[str]           = mapped_column(String, default="open")   # "open"|"acknowledged"|"resolved"
     source_event_id:  Mapped[str | None]    = mapped_column(String, nullable=True)    # links back to AnomalyRecord
-    created_at:       Mapped[datetime]      = mapped_column(DateTime(), default=_now)
+    created_at:       Mapped[datetime]      = mapped_column(DateTime(), default=_event_now)
     acknowledged_at:  Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
     acknowledged_by:  Mapped[str | None]    = mapped_column(ForeignKey("users.id"), nullable=True)
     resolved_at:      Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
@@ -184,4 +189,4 @@ class AlertAudit(Base):
     user_id:    Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     action:     Mapped[str]      = mapped_column(String, nullable=False)   # "created"|"acknowledged"|"resolved"
     detail:     Mapped[str | None] = mapped_column(String, nullable=True)
-    timestamp:  Mapped[datetime] = mapped_column(DateTime(), default=_now)
+    timestamp:  Mapped[datetime] = mapped_column(DateTime(), default=_event_now)
