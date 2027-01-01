@@ -135,6 +135,53 @@ jobs:
             node --check "$file"
           done
 
+  module09:
+    name: Offline Module 09 acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      APP_ENV: test
+      SMTP_HOST: ''
+      ALERT_KAFKA_SERVERS: ''
+      DATABASE_URL: sqlite://
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            ml/prediction/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend and DOM test dependencies
+        run: |
+          python -m pip install 'pytest>=9,<10' -r backend/requirements.txt -r ml/prediction/requirements.txt
+          python -m pip install 'torch>=2.6,<3' --index-url https://download.pytorch.org/whl/cpu
+          npm ci --prefix tests/module08-dom --ignore-scripts --no-audit --no-fund
+          echo "NODE_PATH=$GITHUB_WORKSPACE/tests/module08-dom/node_modules" >> "$GITHUB_ENV"
+      - name: Verify Module 09 alerts, email, API and dashboard
+        run: |
+          node --check frontend/dashboard/alerts.js
+          python -m pytest -q -ra --junitxml=module09.xml \
+            tests/module09_rul_alert_checks.py \
+            tests/module09_email_notification_checks.py \
+            tests/module09_alert_lifecycle_checks.py \
+            tests/module09_alert_history_checks.py \
+            tests/module09_delivery_reliability_checks.py \
+            tests/module09_dashboard_checks.py \
+            tests/module09_notification_ui_checks.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('module09.xml').iter('testcase'))
+          if len(cases) < 122 or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('Incomplete Module 09 acceptance')
+          PY
+
   broker-integration:
     name: Isolated Kafka and MQTT integration
     runs-on: ubuntu-24.04
@@ -428,7 +475,7 @@ jobs:
 
   final-acceptance:
     name: Final Module 03 acceptance gate
-    needs: [regression, broker-integration, influxdb-integration, module08]
+    needs: [regression, broker-integration, influxdb-integration, module08, module09]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -458,6 +505,11 @@ jobs:
         if: always()
         env:
           RESULT: ${{ needs.module08.result }}
+        run: test "$RESULT" = success
+      - name: Require successful Module 09 acceptance
+        if: always()
+        env:
+          RESULT: ${{ needs.module09.result }}
         run: test "$RESULT" = success
       - name: Require passing final acceptance
         if: always()
