@@ -8,45 +8,59 @@ Alert lifecycle:
 RBAC:
   - All authenticated roles: read alerts and history.
   - MAINTENANCE_ENGINEER and ADMIN: acknowledge alerts.
-  - ADMIN only: resolve alerts, manual trigger.
+  - ADMIN only: resolve alerts. Admin and maintenance engineers can manually trigger.
   - VIEWER: HTTP 403 on any state-change endpoint.
 
 Deduplication:
   - Each alert has a `dedup_key` (hash of dataset_id|unit_id|run_id|type).
   - Creating an alert for a key that already has an open alert is a no-op.
   - Cooldown: a resolved alert for the same key will not re-open for
-    COOLDOWN_MINUTES unless the cycle has advanced significantly.
+    COOLDOWN_MINUTES. Critical escalation can bypass a warning.
 """
 
 from __future__ import annotations
 
 import os
-import uuid
-from datetime import datetime, timedelta, timezone
-from typing import Any
+import re
+from contextlib import asynccontextmanager
+from threading import Event, Thread
+from datetime import datetime, timezone
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from influxdb_client import InfluxDBClient
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.anomaly_alert_bridge import COOLDOWN_MINUTES, alert_dedup_key, promote_anomaly
-from app.anomaly_detector import evaluate_rul_alert
+from app.anomaly_alert_bridge import promote_anomaly
+from app import rul_alerts
+from app.alert_email import notifications
+from app.alert_stream import listen
 from app.anomaly_event_logger import EventPersistenceError, lock_anomaly_runs
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.models import Alert, AlertAudit, AnomalyRecord, User, UserRole
 from app.rbac import require_role
 
-router = APIRouter(tags=["alerts"])
 
-INFLUXDB_URL    = os.getenv("INFLUXDB_URL",    "http://influxdb:8086")
-INFLUXDB_TOKEN  = os.getenv("INFLUXDB_TOKEN")
-INFLUXDB_ORG    = os.getenv("INFLUXDB_ORG",    "pms-org")
-INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "sensor-data")
+@asynccontextmanager
+async def alert_lifespan(app):
+    stop = Event()
+    servers = os.getenv("ALERT_KAFKA_SERVERS")
+    with notifications(SessionLocal):
+        if servers:
+            subscriber = Thread(target=listen, args=(servers, SessionLocal, stop),
+                                name="rul-alerts", daemon=True)
+            subscriber.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if servers:
+                subscriber.join(timeout=5)
 
-RUL_CRITICAL_THRESHOLD: float = float(os.getenv("ALERT_RUL_CRITICAL", "30"))
-RUL_WARNING_THRESHOLD:  float = float(os.getenv("ALERT_RUL_WARNING",  "60"))
+
+router = APIRouter(tags=["alerts"], lifespan=alert_lifespan)
 
 MAX_PAGE = 200
 DEFAULT_PAGE = 50
@@ -68,8 +82,8 @@ class ManualRulEvalRequest(BaseModel):
     dataset_id: str
     unit_id: str
     run_id: str
-    cycle: int
-    predicted_rul: float
+    cycle: int = Field(strict=True, ge=1, le=2147483647)
+    predicted_rul: float = Field(strict=True, ge=0, allow_inf_nan=False)
     timestamp: str | None = None
 
 
@@ -100,103 +114,42 @@ def _alert_out(a: Alert) -> dict[str, Any]:
     }
 
 
-def _can_create_alert(db: Session, dedup_key: str, cooldown_minutes: int) -> bool:
-    """Return True if no open/acknowledged alert exists for this dedup_key
-    and the cooldown window for the most recent resolved one has elapsed."""
-    open_alert = (
-        db.query(Alert)
-        .filter(Alert.dedup_key == dedup_key, Alert.status.in_(["open", "acknowledged"]))
-        .first()
-    )
-    if open_alert:
-        return False  # duplicate suppression
-
-    # Check cooldown on resolved alerts
-    cutoff = _now() - timedelta(minutes=cooldown_minutes)
-    recent_resolved = (
-        db.query(Alert)
-        .filter(
-            Alert.dedup_key == dedup_key,
-            Alert.status == "resolved",
-            Alert.resolved_at >= cutoff,
-        )
-        .first()
-    )
-    return recent_resolved is None
-
-
-def _create_alert(
-    db: Session,
-    alert_type: str,
-    severity: str,
-    dataset_id: str,
-    unit_id: str,
-    run_id: str,
-    cycle: int | None,
-    message: str,
-    source_event_id: str | None = None,
-) -> Alert | None:
-    """Idempotent alert creation — returns None if dedup suppresses it."""
-    dk = alert_dedup_key(dataset_id, unit_id, run_id, alert_type)
-    if not _can_create_alert(db, dk, COOLDOWN_MINUTES):
-        return None
-
-    alert = Alert(
-        id=str(uuid.uuid4()),
-        dedup_key=dk,
-        alert_type=alert_type,
-        severity=severity,
-        dataset_id=dataset_id,
-        unit_id=unit_id,
-        run_id=run_id,
-        cycle=cycle,
-        message=message,
-        status="open",
-        source_event_id=source_event_id,
-    )
-    db.add(alert)
-    db.add(AlertAudit(
-        alert_id=alert.id,
-        user_id=None,
-        action="created",
-        detail=message[:500],
-    ))
-    db.commit()
-    db.refresh(alert)
-    return alert
-
-
 # ---------------------------------------------------------------------------
 # Alert READ endpoints (all roles)
 # ---------------------------------------------------------------------------
 
-@router.get("/api/alerts")
+class HistoryPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE)
+    offset: int = Field(default=0, ge=0, le=100_000)
+
+
+class ScopedPage(HistoryPage):
+    dataset_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_.-]{1,64}$")
+    unit_id: str | None = Field(None, pattern=r"^[1-9][0-9]{0,18}(?:\.0+)?$", max_length=32)
+    run_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+class AlertFilters(ScopedPage):
+    status: Literal["open", "acknowledged", "resolved"] | None = None
+    severity: Literal["low", "medium", "high", "critical", "warning"] | None = None
+    alert_type: Literal["rul_low", "anomaly"] | None = None
+
+
+def _unique_parameters(request: Request):
+    if len(request.query_params.multi_items()) != len(request.query_params):
+        raise HTTPException(422, detail="Repeated history parameter")
+
+
+@router.get("/api/alerts", dependencies=[Depends(_unique_parameters)])
 def list_alerts(
-    dataset_id: str | None = Query(default=None),
-    unit_id: str | None = Query(default=None),
-    run_id: str | None = Query(default=None),
-    status: str | None = Query(default=None),
-    severity: str | None = Query(default=None),
-    alert_type: str | None = Query(default=None),
-    limit: int = Query(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE),
-    offset: int = Query(default=0, ge=0),
+    filters: Annotated[AlertFilters, Query()],
     db: Session = Depends(get_db),
     user: User = Depends(require_role(UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER, UserRole.FLOOR_OPERATOR, UserRole.VIEWER)),
 ) -> dict[str, Any]:
-    q = db.query(Alert)
-    if dataset_id:
-        q = q.filter(Alert.dataset_id == dataset_id)
-    if unit_id:
-        q = q.filter(Alert.unit_id == unit_id)
-    if run_id:
-        q = q.filter(Alert.run_id == run_id)
-    if status:
-        q = q.filter(Alert.status == status)
-    if severity:
-        q = q.filter(Alert.severity == severity)
-    if alert_type:
-        q = q.filter(Alert.alert_type == alert_type)
-
+    limit, offset = filters.limit, filters.offset
+    criteria = filters.model_dump(exclude={"limit", "offset"}, exclude_none=True)
+    q = db.query(Alert).filter_by(**criteria)
     total = q.count()
     rows = q.order_by(Alert.created_at.desc(), Alert.id.asc()).offset(offset).limit(limit).all()
     return {
@@ -219,19 +172,31 @@ def get_alert(
     return _alert_out(a)
 
 
-@router.get("/api/alerts/{alert_id}/audit")
+def _audit_detail(row):
+    if not row.action.startswith("email_"):
+        return row.detail
+    if row.action == "email_result" and re.fullmatch(
+        r"accepted=[0-9]{1,10} failed=[0-9]{1,10} unknown=[0-9]{1,10}", row.detail or ""
+    ):
+        return row.detail
+    return None
+
+
+@router.get("/api/alerts/{alert_id}/audit", dependencies=[Depends(_unique_parameters)])
 def get_alert_audit(
     alert_id: str,
+    page: Annotated[ScopedPage, Query()],
     db: Session = Depends(get_db),
     user: User = Depends(require_role(UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER, UserRole.FLOOR_OPERATOR, UserRole.VIEWER)),
 ) -> dict[str, Any]:
-    a = db.get(Alert, alert_id)
-    if not a:
+    scope = page.model_dump(exclude={"limit", "offset"}, exclude_none=True)
+    if db.query(Alert.id).filter_by(id=alert_id, **scope).first() is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     rows = (
         db.query(AlertAudit)
         .filter(AlertAudit.alert_id == alert_id)
-        .order_by(AlertAudit.timestamp)
+        .order_by(AlertAudit.timestamp, AlertAudit.id)
+        .offset(page.offset).limit(page.limit)
         .all()
     )
     return {
@@ -240,7 +205,7 @@ def get_alert_audit(
             {
                 "action": r.action,
                 "user_id": r.user_id,
-                "detail": r.detail,
+                "detail": _audit_detail(r),
                 "timestamp": r.timestamp.isoformat() if r.timestamp else None,
             }
             for r in rows
@@ -252,6 +217,36 @@ def get_alert_audit(
 # Alert STATE-CHANGE endpoints (restricted roles)
 # ---------------------------------------------------------------------------
 
+def _transition(db, alert_id, actor, target, note):
+    now = _now()
+    if target == "acknowledged":
+        sources = ("open",)
+        fields = {"acknowledged_at": now, "acknowledged_by": actor}
+    else:
+        sources = ("open", "acknowledged")
+        fields = {"resolved_at": now}
+    try:
+        # The database checks the source state when it obtains the row lock.
+        row = db.scalar(update(Alert).where(
+            Alert.id == alert_id, Alert.status.in_(sources),
+        ).values(status=target, **fields).returning(Alert)
+            .execution_options(populate_existing=True, synchronize_session=False))
+        if row is None:
+            exists = db.get(Alert, alert_id, populate_existing=True) is not None
+            db.rollback()
+            if not exists:
+                raise HTTPException(404, detail="Alert not found")
+            raise HTTPException(409, detail=f"Alert cannot transition to {target}.")
+        db.add(AlertAudit(alert_id=alert_id, user_id=actor, action=target,
+                          detail=note, timestamp=now))
+        output = _alert_out(row)
+        db.commit()
+        return output
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(503, detail="Alert state change failed") from exc
+
+
 @router.post("/api/alerts/{alert_id}/acknowledge")
 def acknowledge_alert(
     alert_id: str,
@@ -260,27 +255,7 @@ def acknowledge_alert(
     user: User = Depends(require_role(UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER)),
 ) -> dict[str, Any]:
     """VIEWER → HTTP 403. MAINTENANCE_ENGINEER and ADMIN → allowed."""
-    a = db.get(Alert, alert_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="Alert not found")
-    if a.status != "open":
-        raise HTTPException(
-            status_code=409,
-            detail=f"Alert is already '{a.status}'. Only open alerts can be acknowledged.",
-        )
-
-    a.status = "acknowledged"
-    a.acknowledged_at = _now()
-    a.acknowledged_by = user.id
-    db.add(AlertAudit(
-        alert_id=a.id,
-        user_id=user.id,
-        action="acknowledged",
-        detail=payload.note,
-    ))
-    db.commit()
-    db.refresh(a)
-    return _alert_out(a)
+    return _transition(db, alert_id, user.id, "acknowledged", payload.note)
 
 
 @router.post("/api/alerts/{alert_id}/resolve")
@@ -291,23 +266,7 @@ def resolve_alert(
     user: User = Depends(require_role(UserRole.ADMIN)),
 ) -> dict[str, Any]:
     """ADMIN only."""
-    a = db.get(Alert, alert_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="Alert not found")
-    if a.status == "resolved":
-        raise HTTPException(status_code=409, detail="Alert is already resolved.")
-
-    a.status = "resolved"
-    a.resolved_at = _now()
-    db.add(AlertAudit(
-        alert_id=a.id,
-        user_id=user.id,
-        action="resolved",
-        detail=payload.note,
-    ))
-    db.commit()
-    db.refresh(a)
-    return _alert_out(a)
+    return _transition(db, alert_id, user.id, "resolved", payload.note)
 
 
 # ---------------------------------------------------------------------------
@@ -322,44 +281,25 @@ def evaluate_rul_and_alert(
 ) -> dict[str, Any]:
     """Evaluate a known RUL prediction against thresholds and create an
     alert if warranted. Idempotent — safe to call multiple times."""
-    ts = payload.timestamp or datetime.now(timezone.utc).isoformat()
-    alert_dict = evaluate_rul_alert(
-        run_id=payload.run_id,
-        dataset_id=payload.dataset_id,
-        unit_id=payload.unit_id,
-        cycle=payload.cycle,
-        predicted_rul=payload.predicted_rul,
-        timestamp=ts,
-        critical_threshold=RUL_CRITICAL_THRESHOLD,
-        warning_threshold=RUL_WARNING_THRESHOLD,
-    )
-
-    if alert_dict is None:
-        return {
-            "triggered": False,
-            "message": (
-                f"RUL {payload.predicted_rul:.1f} cycles is healthy "
-                f"(warning threshold: {RUL_WARNING_THRESHOLD}, critical: {RUL_CRITICAL_THRESHOLD})."
-            ),
-        }
-
-    alert = _create_alert(
-        db,
-        alert_type="rul_low",
-        severity=alert_dict["severity"],
-        dataset_id=payload.dataset_id,
-        unit_id=str(payload.unit_id),
-        run_id=payload.run_id,
-        cycle=payload.cycle,
-        message=alert_dict["message"],
-    )
-    if alert is None:
-        return {
-            "triggered": False,
-            "message": "Alert suppressed — an equivalent open alert already exists (dedup/cooldown).",
-        }
-
-    return {"triggered": True, "alert": _alert_out(alert)}
+    try:
+        values = rul_alerts.prediction({**payload.model_dump(), "rul": payload.predicted_rul})
+    except ValueError as exc:
+        raise HTTPException(422, detail="Invalid RUL prediction") from exc
+    try:
+        alert, reason = rul_alerts.evaluate(db, *values)
+        output = _alert_out(alert) if alert else None
+        db.commit()
+    except (SQLAlchemyError, EventPersistenceError) as exc:
+        db.rollback()
+        raise HTTPException(503, detail="RUL alert persistence failed") from exc
+    if reason == "healthy":
+        return {"triggered": False, "message": (
+            f"RUL {payload.predicted_rul:.1f} cycles is healthy "
+            f"(warning threshold: {rul_alerts.WARNING}, critical: {rul_alerts.CRITICAL})."
+        )}
+    if not output:
+        return {"triggered": False, "message": "Alert suppressed by cycle, dedup or cooldown."}
+    return {"triggered": True, "alert": output}
 
 
 @router.post("/api/alerts/from-anomaly/{event_id}")
