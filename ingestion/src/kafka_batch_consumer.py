@@ -533,8 +533,17 @@ class BatchNetworkClient(KafkaNetClient):
         # An already dispatched read can then dereference a cleared socket.
         # A single-node disconnect must leave the shared selector running.
         if node_id is None:
+            deadline = time.monotonic() + CLEANUP_SECONDS
+            # Quiesce periodic metadata requests while their responses can
+            # still arrive. Closing the manager first cancels an active fetch.
+            cluster = self._manager.cluster
+            if not cluster.closed:
+                cluster.close()
+                loop = cluster._refresh_loop_future
+                if loop is not None:
+                    self._manager.run(self._manager.wait_for, loop, CLEANUP_SECONDS * 1000)
             reader = self._net._io_thread
-            self._net.stop(timeout_ms=int(CLEANUP_SECONDS * 1000))
+            self._net.stop(timeout_ms=max(0, (deadline - time.monotonic()) * 1000))
             # stop() clears its thread reference even when the join times out.
             if reader is not None and reader.is_alive():
                 raise TimeoutError("Kafka reader did not stop before transport cleanup")
