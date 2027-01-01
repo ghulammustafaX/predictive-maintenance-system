@@ -12,14 +12,18 @@ this is the reusable RBAC layer the rest of the system sits behind.
 
 from __future__ import annotations
 
+import hmac
+
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth_controls import family_marker
 from app.database import get_db
 from app.models import RevokedToken, User, UserRole
-from app.security import decode_token
+from app.security import credential_stamp, decode_token
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=True)
 
@@ -38,16 +42,21 @@ def get_current_user(
     except jwt.PyJWTError:
         raise credentials_exception
 
-    if payload.get("type") != "access":
+    if payload["type"] != "access":
         raise credentials_exception
 
-    jti = payload.get("jti")
-    if jti and db.get(RevokedToken, jti):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
-
-    user_id = payload.get("sub")
-    user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    try:
+        if db.get(RevokedToken, payload["jti"]) or db.get(RevokedToken, family_marker(payload)):
+            raise credentials_exception
+        user = db.get(User, payload["sub"], populate_existing=True)
+    except LookupError:
+        # The database enum cannot deserialize an unknown stored role.
+        raise credentials_exception from None
+    except SQLAlchemyError:
+        raise HTTPException(503, detail="Authentication temporarily unavailable.") from None
+    if user is None or not user.is_active or not isinstance(user.role, UserRole):
+        raise credentials_exception
+    if not hmac.compare_digest(payload["credential"], credential_stamp(user.id, user.hashed_password)):
         raise credentials_exception
     return user
 

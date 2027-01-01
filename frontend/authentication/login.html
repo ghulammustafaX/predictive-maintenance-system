@@ -6,17 +6,14 @@
     <title>Sign In</title>
     <link rel="stylesheet" href="auth-shared.css">
     <link rel="icon" type="image/svg+xml" href="../assets/favicon/favicon-light.svg">
-    <!-- Google Identity Services -->
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
-<body class="auth-page-body">
+<body class="auth-page-body" data-auth-page="login">
     <div class="auth-shell">
         <div class="auth-card">
             <h2>Welcome back</h2>
             <p class="subtitle">Sign in to view live telemetry and predictions.</p>
-g
-            <div class="banner error" id="errorBanner"></div>
-            <div class="banner success" id="successBanner"></div>
+            <div class="banner error" id="errorBanner" role="alert"></div>
+            <div class="banner success" id="successBanner" role="status"></div>
 
             <form id="loginForm">
                 <div class="field">
@@ -30,10 +27,14 @@ g
                 <button class="cta" type="submit" id="submitButton">Sign in</button>
             </form>
 
+            <form id="resendVerification" hidden>
+                <button class="cta" type="submit">Resend verification email</button>
+            </form>
             <!-- Google Sign-In divider + button -->
             <div class="auth-divider" id="googleDivider" style="display:none;">or</div>
             <div id="googleBtnContainer" style="display:none; margin-top: 4px;"></div>
 
+            <p id="googleStatus" role="status"></p>
             <p class="auth-links">
                 <a href="forgot-password.html">Forgot password?</a>
                 &nbsp;&middot;&nbsp;
@@ -42,178 +43,7 @@ g
         </div>
     </div>
 
-    <script>
-        window.PMS_API_BASE = 'http://127.0.0.1:8000';
-    </script>
     <script src="auth-shared.js"></script>
-    <script>
-        const form          = document.getElementById('loginForm');
-        const errorBanner   = document.getElementById('errorBanner');
-        const successBanner = document.getElementById('successBanner');
-        const submitButton  = document.getElementById('submitButton');
-
-        function showError(message) {
-            successBanner.classList.remove('visible');
-            errorBanner.innerHTML = message;
-            errorBanner.classList.add('visible');
-        }
-
-        function showSuccess(message) {
-            errorBanner.classList.remove('visible');
-            successBanner.innerHTML = message;
-            successBanner.classList.add('visible');
-        }
-
-        async function readApiResponse(response) {
-            const text = await response.text();
-            if (!text) return {};
-            try {
-                return JSON.parse(text);
-            } catch {
-                return { detail: text };
-            }
-        }
-
-        function loginErrorMessage(response, data) {
-            if (response.status === 401) return data.detail || 'Incorrect email or password.';
-            if (response.status === 403) return data.detail || 'This account cannot sign in yet.';
-            if (response.status === 422) return data.detail || 'Enter a valid email and password.';
-            if (response.status === 429) return 'Too many sign-in attempts. Please wait and try again.';
-            if (response.status >= 500) return 'The authentication service is temporarily unavailable.';
-            return data.detail || `Sign-in failed (HTTP ${response.status}).`;
-        }
-
-        /* ── Email / password login ─────────────────────────────────── */
-        form.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            errorBanner.classList.remove('visible');
-            successBanner.classList.remove('visible');
-            submitButton.disabled = true;
-            submitButton.textContent = 'Signing in…';
-
-            const email    = document.getElementById('email').value.trim();
-            const password = document.getElementById('password').value;
-
-            try {
-                const response = await fetch(`${API_BASE}/api/auth/login`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, password }),
-                });
-                const data = await readApiResponse(response);
-
-                if (!response.ok) {
-                    // Check if it's an email verification error
-                    if (response.status === 403 && data.detail && data.detail.includes('verify your email')) {
-                        showVerificationError(email);
-                    } else {
-                        showError(loginErrorMessage(response, data));
-                    }
-                    return;
-                }
-
-                Auth.saveTokens(data.access_token, data.refresh_token);
-                window.location.href = DASHBOARD_PATH;
-            } catch (error) {
-                if (error?.name === 'AbortError') {
-                    showError('Sign-in timed out. Check the backend connection and try again.');
-                } else {
-                    showError('Could not reach the authentication service. Check the backend connection and try again.');
-                }
-            } finally {
-                submitButton.disabled = false;
-                submitButton.textContent = 'Sign in';
-            }
-        });
-
-        function showVerificationError(email) {
-            errorBanner.innerHTML = `
-                <div style="display: flex; flex-direction: column; gap: 10px;">
-                    <div>Please verify your email address before logging in. Check your inbox for the verification link.</div>
-                    <button
-                        onclick="resendVerificationEmail('${email}')"
-                        style="align-self: flex-start; padding: 8px 14px; background: var(--accent); color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 0.85rem; font-weight: 500; transition: all var(--transition);"
-                        onmouseover="this.style.background='var(--accent-hover)'"
-                        onmouseout="this.style.background='var(--accent)'"
-                    >
-                        Resend verification email
-                    </button>
-                </div>
-            `;
-            errorBanner.classList.add('visible');
-        }
-
-        async function resendVerificationEmail(email) {
-            try {
-                const response = await fetch(`${API_BASE}/api/auth/resend-verification`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email }),
-                });
-                const data = await response.json();
-
-                if (response.ok) {
-                    showSuccess('Verification email sent! Please check your inbox.');
-                } else {
-                    showError(data.detail || 'Could not resend verification email.');
-                }
-            } catch {
-                showError('Could not reach the server. Please try again.');
-            }
-        }
-
-        /* ── Google Sign-In ─────────────────────────────────────────── */
-        async function handleGoogleCredential(response) {
-            errorBanner.classList.remove('visible');
-            try {
-                const res = await fetch(`${API_BASE}/api/auth/google`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id_token: response.credential }),
-                });
-                const data = await res.json();
-                if (!res.ok) { showError(data.detail || 'Google sign-in failed.'); return; }
-                Auth.saveTokens(data.access_token, data.refresh_token);
-                window.location.href = DASHBOARD_PATH;
-            } catch {
-                showError('Could not reach the server. Is the backend running?');
-            }
-        }
-
-        async function initGoogleSignIn() {
-            try {
-                const res = await fetch(`${API_BASE}/api/auth/config`);
-                if (!res.ok) return;
-                const { google_client_id } = await res.json();
-                if (!google_client_id) return;
-
-                // Reveal UI elements
-                document.getElementById('googleDivider').style.display = '';
-                document.getElementById('googleBtnContainer').style.display = '';
-
-                // Detect dark mode for button theme
-                const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-
-                google.accounts.id.initialize({
-                    client_id: google_client_id,
-                    callback: handleGoogleCredential,
-                });
-                google.accounts.id.renderButton(
-                    document.getElementById('googleBtnContainer'),
-                    {
-                        theme: isDark ? 'filled_black' : 'outline',
-                        size: 'large',
-                        shape: 'rectangular',
-                        width: 388,   /* matches card inner width */
-                        text: 'signin_with',
-                        logo_alignment: 'center',
-                    }
-                );
-            } catch { /* Google SDK unavailable — silently skip */ }
-        }
-
-        // Wait for Google SDK then initialise
-        window.addEventListener('load', initGoogleSignIn);
-    </script>
+    <script src="auth-forms.js"></script>
 </body>
 </html>

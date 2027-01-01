@@ -608,3 +608,8 @@ body.auth-page-body {
     background: rgba(139, 32, 32, 0.12);
     transform: translateY(-1px);
 }
+
+.auth-page-body [hidden] { display: none !important; }
+.auth-page-body :focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+.auth-page-body .profile-row .value { overflow-wrap: anywhere; min-width: 0; }
+.auth-page-body #googleStatus:empty { display: none; }

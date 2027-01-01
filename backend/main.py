@@ -3,6 +3,7 @@ Authentication & RBAC (new)."""
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 
+from app.config import settings
 from app.database import Base, engine
 from app.routers.auth import router as auth_router
 from app.routers.fleet import router as fleet_router
@@ -31,12 +33,26 @@ INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "sensor-data")
 MEASUREMENT = "sensor_telemetry"
 WINDOW_LABEL = "Last 24 hours"
 
+class _RedactVerificationQuery(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn access log arguments include the request path and query.
+        args = record.args
+        if (isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str)
+                and args[2].startswith("/api/auth/verify-email?")):
+            record.args = (*args[:2], "/api/auth/verify-email", *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactVerificationQuery())
+
+
 app = FastAPI(title="PMS Dashboard API", version="1.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.ALLOWED_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
+    expose_headers=["X-Has-More", "Retry-After"],
     allow_headers=["*"],
 )
 
@@ -161,16 +177,12 @@ def health() -> dict[str, Any]:
         influx_ok = False
     return {
         "status": "ok" if influx_ok else "degraded",
-        "influxdb_url": INFLUXDB_URL,
-        "bucket": INFLUXDB_BUCKET,
-        "measurement": MEASUREMENT,
         "latest_points": -1,  # not queried in health check; use /api/fleet/status for data presence
     }
 
 
 @app.get("/api/dashboard/live")
 def live_dashboard(user: User = Depends(require_role(UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER, UserRole.VIEWER))) -> dict[str, Any]:
-    print(f"[Dashboard API] Request from user: {user.email} (role: {user.role.value})")  # Debug log
     client = get_client()
     try:
         query_api = client.query_api()
