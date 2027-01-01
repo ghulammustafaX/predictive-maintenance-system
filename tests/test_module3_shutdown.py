@@ -193,3 +193,118 @@ def test_clean_close_reports_group_departure_unverified(monkeypatch, caplog):
         batch.run()
     assert '"group_departure": "unverified"' in caplog.text
     assert '"status": "close_completed_group_unverified"' in caplog.text
+
+
+def test_inflight_kafka_read_finishes_before_transport_close(monkeypatch, caplog):
+    """Force a read already dispatched when consumer teardown starts."""
+    import socket
+    from threading import Event
+
+    from kafka.net.compat import KafkaNetClient
+    from kafka.net.selector import NetworkSelector
+    from kafka.net.transport import KafkaTCPTransport
+
+    factory = MagicMock()
+    monkeypatch.setattr(batch.legacy, "KafkaConsumer", factory)
+    batch.create_batch_consumer()
+    client_type = factory.call_args.kwargs.get("kafka_client", KafkaNetClient)
+    net = NetworkSelector()
+    manager = MagicMock()
+    client = client_type(net=net, manager=manager)
+    reading, release = Event(), Event()
+    result = []
+    sock, peer = socket.socketpair()
+    with sock, peer:
+        peer.sendall(b"x")
+        sock.setblocking(False)
+        transport = KafkaTCPTransport(net, sock)
+        stop = net.stop
+
+        def finish_read_then_stop(*args, **kwargs):
+            release.set()
+            stop(*args, **kwargs)
+
+        def read():
+            reading.set()
+            if release.wait(5):
+                result.append(transport._sock_recv())
+
+        monkeypatch.setattr(net, "stop", finish_read_then_stop)
+        manager.close.side_effect = lambda **kwargs: transport.close()
+        net.start()
+        try:
+            net.call_soon_threadsafe(read)
+            assert reading.wait(5)
+            client.close()
+            assert result == [(b"x", None)], caplog.text
+            assert transport.is_closing()
+        finally:
+            release.set()
+            net.close()
+
+
+def test_single_node_close_keeps_reader_running():
+    net, manager = MagicMock(), MagicMock()
+    batch.BatchNetworkClient(net=net, manager=manager).close(node_id=0)
+    manager.close.assert_called_once_with(node_id=0)
+    net.stop.assert_not_called()
+    net.close.assert_not_called()
+
+
+def test_reader_timeout_fails_without_closing_socket_under_reader():
+    net, manager = MagicMock(), MagicMock()
+    net._io_thread.is_alive.return_value = True
+    client = batch.BatchNetworkClient(net=net, manager=manager)
+    with pytest.raises(TimeoutError, match="Kafka reader"):
+        client.close()
+    net.stop.assert_called_once()
+    assert 0 <= net.stop.call_args.kwargs["timeout_ms"] <= batch.CLEANUP_SECONDS * 1000
+    manager.close.assert_not_called()
+    net.close.assert_not_called()
+
+
+def test_metadata_loop_finishes_before_reader_and_connections_close(monkeypatch):
+    from threading import Event
+    from kafka.future import Future
+
+    client = batch.BatchNetworkClient()
+    manager = client._manager
+    cluster = manager.cluster
+    manager._bootstrap_future = Future()
+    manager._bootstrap_future.success(None)
+    started, response = Event(), Future()
+    order = []
+
+    async def refresh(node_id):
+        started.set()
+        await response
+        order.append("refresh finished")
+
+    def finish_request():
+        if not cluster.closed:
+            close_cluster()
+            client._net.call_soon_threadsafe(lambda: response.success(None))
+
+    close_cluster = cluster.close
+    monkeypatch.setattr(cluster, "_do_refresh_metadata", refresh)
+    monkeypatch.setattr(cluster, "close", finish_request)
+    monkeypatch.setattr(cluster, "ttl", lambda: 0)
+    manager._conns[0] = MagicMock()
+    manager._conns[0].close.side_effect = lambda: order.append("socket closed")
+    client._net.start()
+    try:
+        cluster.start_refresh_loop()
+        assert started.wait(5)
+        client.close()
+        assert order == ["refresh finished", "socket closed"]
+    finally:
+        client._net.close()
+
+
+def test_metadata_timeout_is_not_treated_as_clean_shutdown():
+    net, manager = MagicMock(), MagicMock()
+    manager.cluster.closed = False
+    manager.run.side_effect = TimeoutError("metadata refresh")
+    with pytest.raises(TimeoutError, match="metadata refresh"):
+        batch.BatchNetworkClient(net=net, manager=manager).close()
+    manager.close.assert_not_called()

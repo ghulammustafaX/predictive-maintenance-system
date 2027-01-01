@@ -22,6 +22,7 @@ from typing import Any
 
 from kafka.consumer.subscription_state import ConsumerRebalanceListener
 from kafka.errors import KafkaError
+from kafka.net.compat import KafkaNetClient
 from kafka.structs import OffsetAndMetadata, TopicPartition
 
 import kafka_consumer as legacy
@@ -524,12 +525,39 @@ class PartitionIsolatingBatchWorker(ConsumerRebalanceListener):
 
 
 
-def create_batch_consumer() -> Any:
+class BatchNetworkClient(KafkaNetClient):
+    """Join Kafka's reader after coordinator close, before clearing sockets."""
+
+    def close(self, node_id=None):
+        # kafka-python 3.0.13 closes the manager before stopping the selector.
+        # An already dispatched read can then dereference a cleared socket.
+        # A single-node disconnect must leave the shared selector running.
+        if node_id is None:
+            deadline = time.monotonic() + CLEANUP_SECONDS
+            # Quiesce periodic metadata requests while their responses can
+            # still arrive. Closing the manager first cancels an active fetch.
+            cluster = self._manager.cluster
+            if not cluster.closed:
+                cluster.close()
+                loop = cluster._refresh_loop_future
+                if loop is not None:
+                    self._manager.run(self._manager.wait_for, loop, CLEANUP_SECONDS * 1000)
+            reader = self._net._io_thread
+            self._net.stop(timeout_ms=max(0, (deadline - time.monotonic()) * 1000))
+            # stop() clears its thread reference even when the join times out.
+            if reader is not None and reader.is_alive():
+                raise TimeoutError("Kafka reader did not stop before transport cleanup")
+        super().close(node_id=node_id)
+
+
+def create_batch_consumer(*, client_id: str | None = None) -> Any:
     """Create the batch consumer with the legacy connection retry policy."""
     logger.info("Connecting batch consumer broker=%s topic=%s", legacy.KAFKA_BROKER, legacy.SENSOR_TOPIC)
     for attempt in range(30):
         try:
             return legacy.KafkaConsumer(
+                kafka_client=BatchNetworkClient,
+                **({"client_id": client_id} if client_id is not None else {}),
                 bootstrap_servers=legacy.KAFKA_BROKER,
                 group_id=legacy.CONSUMER_GROUP,
                 value_deserializer=lambda value: value,
