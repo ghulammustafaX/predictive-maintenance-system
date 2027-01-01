@@ -78,7 +78,7 @@
                     <p>Z-score and threshold-based detection over stored telemetry. Run detection and review persisted anomaly events.</p>
                 </div>
                 <div class="header-actions">
-                    <button class="btn-refresh" id="runDetectionBtn">
+                    <button class="btn-refresh" id="runDetectionBtn" disabled>
                         <svg viewBox="0 0 24 24" style="width:16px;height:16px;" aria-hidden="true">
                             <path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16" fill="none" stroke="currentColor" stroke-width="2"/>
                         </svg>
@@ -102,7 +102,7 @@
                     <label for="anomUnit">Unit</label>
                     <input id="anomUnit" type="number" value="1" min="1" max="500" style="width:70px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#ddd);background:var(--surface,#fff);color:inherit;">
                     <label for="anomRun">Run ID</label>
-                    <input id="anomRun" type="text" value="acceptance-fd001-unit1-20261112T0015Z" style="width:260px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#ddd);background:var(--surface,#fff);color:inherit;font-size:0.82rem;">
+                    <input id="anomRun" type="text" placeholder="All runs in history" style="width:260px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,#ddd);background:var(--surface,#fff);color:inherit;font-size:0.82rem;">
                     <p class="fleet-selection-hint" id="anomHint">Run detection against stored telemetry for the selected engine and run.</p>
                 </section>
 
@@ -123,9 +123,14 @@
                         <div class="sub">Severity high</div>
                     </div>
                     <div class="metric-card">
-                        <div class="tag">Z-score method</div>
-                        <div class="stat" id="anomZscore">--</div>
-                        <div class="sub">Statistical detections</div>
+                        <div class="tag">Medium</div>
+                        <div class="stat" id="anomMedium">--</div>
+                        <div class="sub">Severity medium</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="tag">Low</div>
+                        <div class="stat" id="anomLow">--</div>
+                        <div class="sub">Severity low</div>
                     </div>
                 </section>
 
@@ -134,11 +139,35 @@
                         <div class="panel-head">
                             <div>
                                 <h3>Anomaly Events</h3>
-                                <p>Persisted anomaly records from Z-score and threshold detection.</p>
+                                <p>Persisted anomaly events for the selected filters.</p>
                             </div>
                         </div>
 
-                        <div id="anomError" class="error-box" style="display:none;color:var(--error,#c00);padding:8px 12px;border-radius:8px;background:rgba(200,0,0,0.06);margin-bottom:12px;"></div>
+                        <div class="fleet-context" aria-label="History filters">
+                            <label for="anomSeverity">Severity</label>
+                            <select id="anomSeverity">
+                                <option value="">Any severity</option>
+                                <option value="critical">Critical</option><option value="high">High</option>
+                                <option value="medium">Medium</option><option value="low">Low</option>
+                            </select>
+                            <label for="anomMethod">Detection method</label>
+                            <select id="anomMethod">
+                                <option value="">Any method</option>
+                                <option value="zscore">Z-score</option><option value="threshold">Threshold</option>
+                                <option value="isolation_forest">Isolation Forest</option>
+                            </select>
+                            <label for="anomStatus">Event status</label>
+                            <select id="anomStatus">
+                                <option value="">Any status</option>
+                                <option value="open">Open</option><option value="resolved">Resolved</option>
+                            </select>
+                            <button type="button" class="btn-refresh" id="anomRefresh">Refresh</button>
+                            <button type="button" class="btn-refresh" id="anomReset">Reset filters</button>
+                        </div>
+                        <p id="anomStatusMessage" role="status"></p>
+                        <div id="anomSuppression"></div>
+                        <div id="anomDetail" aria-live="polite"></div>
+                        <div id="anomError" role="alert" class="error-box" style="display:none;color:var(--error,#c00);padding:8px 12px;border-radius:8px;background:rgba(200,0,0,0.06);margin-bottom:12px;"></div>
 
                         <div class="table-scroll">
                             <table id="anomalyTable">
@@ -147,19 +176,26 @@
                                         <th>Severity</th>
                                         <th>Sensor</th>
                                         <th>Method</th>
-                                        <th>Engine</th>
+                                        <th>Dataset</th><th>Engine</th>
                                         <th>Run</th>
                                         <th>Cycle</th>
                                         <th>Observed</th>
                                         <th>Score</th>
                                         <th>Timestamp</th>
-                                        <th>Alert</th>
+                                        <th>Status</th><th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody id="anomalyBody">
-                                    <tr><td colspan="10" class="soft" style="text-align:center;padding:28px;">No anomalies loaded. Click "Run Detection" to evaluate telemetry.</td></tr>
+                                    <tr><td colspan="12" class="soft" style="text-align:center;padding:28px;">Loading anomalies…</td></tr>
                                 </tbody>
                             </table>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;">
+                            <span id="anomPageInfo" class="soft" aria-live="polite">–</span>
+                            <div>
+                                <button type="button" class="btn-refresh" id="anomPrev" disabled>Prev</button>
+                                <button type="button" class="btn-refresh" id="anomNext" disabled>Next</button>
+                            </div>
                         </div>
                     </article>
                 </section>
@@ -175,6 +211,7 @@
     </script>
     <script src="../authentication/auth-shared.js"></script>
     <script>Auth.requireAuth();</script>
+    <script src="module07-dashboard.js" defer></script>
     <script src="anomalies.js" defer></script>
 </body>
 

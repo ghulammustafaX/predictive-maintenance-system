@@ -133,7 +133,9 @@
                             </div>
                         </div>
 
-                        <div id="alertsError" class="error-box" style="display:none;color:var(--error,#c00);padding:8px 12px;border-radius:8px;background:rgba(200,0,0,0.06);margin-bottom:12px;"></div>
+                        <p id="alertsMessage" role="status"></p>
+                        <p id="alertsSummaryError" role="status"></p>
+                        <div id="alertsError" role="alert" class="error-box" style="display:none;color:var(--error,#c00);padding:8px 12px;border-radius:8px;background:rgba(200,0,0,0.06);margin-bottom:12px;"></div>
 
                         <div class="table-scroll">
                             <table id="alertsTable">
@@ -141,17 +143,17 @@
                                     <tr>
                                         <th>Severity</th>
                                         <th>Type</th>
-                                        <th>Engine</th>
+                                        <th>Source anomaly</th><th>Dataset / Engine</th>
                                         <th>Run</th>
                                         <th>Cycle</th>
                                         <th>Message</th>
                                         <th>Status</th>
-                                        <th>Created</th>
+                                        <th>Created</th><th>Acknowledged</th><th>Resolved</th>
                                         <th style="width:110px;min-width:110px;">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody id="alertsBody">
-                                    <tr><td colspan="9" class="soft" style="text-align:center;padding:28px;">Loading alerts...</td></tr>
+                                    <tr><td colspan="12" class="soft" style="text-align:center;padding:28px;">Loading alerts...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -159,8 +161,8 @@
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;flex-wrap:wrap;gap:8px;">
                             <span class="soft" id="alertsPageInfo" style="font-size:0.85rem;">--</span>
                             <div style="display:flex;gap:8px;">
-                                <button id="prevPageBtn" class="btn-refresh" disabled style="opacity:0.5;">Prev</button>
-                                <button id="nextPageBtn" class="btn-refresh">Next</button>
+                                <button id="prevPageBtn" class="btn-refresh" disabled>Prev</button>
+                                <button id="nextPageBtn" class="btn-refresh" disabled>Next</button>
                             </div>
                         </div>
                     </article>
@@ -177,6 +179,7 @@
     </script>
     <script src="../authentication/auth-shared.js"></script>
     <script>Auth.requireAuth();</script>
+    <script src="module07-dashboard.js" defer></script>
     <script src="alerts.js" defer></script>
 </body>
 

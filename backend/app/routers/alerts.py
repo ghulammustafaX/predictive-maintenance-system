@@ -20,7 +20,6 @@ Deduplication:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -29,9 +28,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from influxdb_client import InfluxDBClient
 from pydantic import BaseModel
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.anomaly_alert_bridge import COOLDOWN_MINUTES, alert_dedup_key, promote_anomaly
 from app.anomaly_detector import evaluate_rul_alert
+from app.anomaly_event_logger import EventPersistenceError, lock_anomaly_runs
 from app.database import get_db
 from app.models import Alert, AlertAudit, AnomalyRecord, User, UserRole
 from app.rbac import require_role
@@ -45,7 +47,6 @@ INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "sensor-data")
 
 RUL_CRITICAL_THRESHOLD: float = float(os.getenv("ALERT_RUL_CRITICAL", "30"))
 RUL_WARNING_THRESHOLD:  float = float(os.getenv("ALERT_RUL_WARNING",  "60"))
-COOLDOWN_MINUTES: int = int(os.getenv("ALERT_COOLDOWN_MINUTES", "60"))
 
 MAX_PAGE = 200
 DEFAULT_PAGE = 50
@@ -77,12 +78,7 @@ class ManualRulEvalRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _now() -> datetime:
-    return datetime.utcnow()
-
-
-def _dedup_key(dataset_id: str, unit_id: str, run_id: str, alert_type: str) -> str:
-    raw = f"{dataset_id}|{unit_id}|{run_id}|{alert_type}"
-    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _alert_out(a: Alert) -> dict[str, Any]:
@@ -141,7 +137,7 @@ def _create_alert(
     source_event_id: str | None = None,
 ) -> Alert | None:
     """Idempotent alert creation — returns None if dedup suppresses it."""
-    dk = _dedup_key(dataset_id, unit_id, run_id, alert_type)
+    dk = alert_dedup_key(dataset_id, unit_id, run_id, alert_type)
     if not _can_create_alert(db, dk, COOLDOWN_MINUTES):
         return None
 
@@ -202,7 +198,7 @@ def list_alerts(
         q = q.filter(Alert.alert_type == alert_type)
 
     total = q.count()
-    rows = q.order_by(Alert.created_at.desc()).offset(offset).limit(limit).all()
+    rows = q.order_by(Alert.created_at.desc(), Alert.id.asc()).offset(offset).limit(limit).all()
     return {
         "total": total,
         "offset": offset,
@@ -372,41 +368,30 @@ def alert_from_anomaly(
     db: Session = Depends(get_db),
     user: User = Depends(require_role(UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER)),
 ) -> dict[str, Any]:
-    """Bridge: promote a persisted anomaly event into an alert.
-    Idempotent — returns existing alert if one already exists for this anomaly."""
-    anomaly = db.get(AnomalyRecord, event_id)
-    if not anomaly:
-        raise HTTPException(status_code=404, detail="Anomaly event not found")
-
-    message = (
-        f"Anomaly detected on {anomaly.sensor} for engine "
-        f"{anomaly.dataset_id}-{anomaly.unit_id} (run {anomaly.run_id}), "
-        f"cycle {anomaly.cycle}. Method: {anomaly.detection_method}. "
-        f"Observed: {anomaly.observed_value:.4f} (score: {anomaly.score:.4f}). "
-        f"Severity: {anomaly.severity}."
-    )
-
-    # Check if an alert already exists for this exact anomaly event
-    existing = (
-        db.query(Alert)
-        .filter(Alert.source_event_id == event_id)
-        .first()
-    )
-    if existing:
-        return {"triggered": False, "message": "Alert already exists for this anomaly.", "alert": _alert_out(existing)}
-
-    alert = _create_alert(
-        db,
-        alert_type="anomaly",
-        severity=anomaly.severity,
-        dataset_id=anomaly.dataset_id,
-        unit_id=anomaly.unit_id,
-        run_id=anomaly.run_id,
-        cycle=anomaly.cycle,
-        message=message,
-        source_event_id=event_id,
-    )
-    if alert is None:
-        return {"triggered": False, "message": "Alert suppressed by dedup/cooldown."}
-
-    return {"triggered": True, "alert": _alert_out(alert)}
+    """Promote a persisted anomaly using the same run lock and policy as detection."""
+    try:
+        anomaly = db.get(AnomalyRecord, event_id)
+        if anomaly is None:
+            raise HTTPException(status_code=404, detail="Anomaly event not found")
+        lock_anomaly_runs(db, [(anomaly.dataset_id, anomaly.unit_id, anomaly.run_id)])
+        anomaly = db.get(AnomalyRecord, event_id, populate_existing=True)
+        if anomaly is None:
+            raise HTTPException(status_code=404, detail="Anomaly event not found")
+        result = promote_anomaly(db, anomaly, user_id=user.id)
+        if result.outcome == "existing":
+            response = {
+                "triggered": False, "message": "Alert already exists for this anomaly.",
+                "alert": _alert_out(result.alert),
+            }
+        elif result.outcome == "created":
+            response = {"triggered": True, "alert": _alert_out(result.alert)}
+        else:
+            response = {"triggered": False, "message": "Alert suppressed by dedup/cooldown."}
+        db.commit()
+        return response
+    except (SQLAlchemyError, EventPersistenceError) as exc:
+        try:
+            db.rollback()
+        except SQLAlchemyError:
+            pass
+        raise HTTPException(status_code=503, detail="Anomaly alert persistence failed") from exc

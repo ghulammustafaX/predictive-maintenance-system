@@ -1,194 +1,196 @@
-/**
- * Module 7 — Anomaly Detection frontend logic.
- * Lists persisted anomaly events and triggers on-demand detection.
- */
+(() => {
+    const ui = window.Module07Dashboard;
+    const { byId } = ui;
+    const size = 25;
+    const status = 'anomStatusMessage';
+    const filters = {
+        dataset_id: 'anomDataset', unit_id: 'anomUnit', run_id: 'anomRun',
+        severity: 'anomSeverity', detection_method: 'anomMethod', status: 'anomStatus',
+    };
+    const cards = { critical: 'anomCritical', high: 'anomHigh', medium: 'anomMedium', low: 'anomLow' };
+    let offset = 0;
+    let revision = 0;
+    let detailRevision = 0;
+    let canWrite = false;
+    const pendingPromotions = new Set();
 
-let currentUser = null;
-
-const SEVERITY_COLORS = {
-    critical: { bg: 'rgba(200,0,0,0.12)', fg: '#c00', border: '#e44' },
-    high:     { bg: 'rgba(230,120,0,0.12)', fg: '#c60', border: '#e80' },
-    medium:   { bg: 'rgba(200,160,0,0.12)', fg: '#880', border: '#cc0' },
-    low:      { bg: 'rgba(100,150,200,0.12)', fg: '#369', border: '#6af' },
-};
-
-function severityBadge(sev) {
-    const c = SEVERITY_COLORS[sev] || SEVERITY_COLORS.low;
-    return `<span style="padding:3px 10px;border-radius:12px;font-size:0.78rem;font-weight:600;background:${c.bg};color:${c.fg};border:1px solid ${c.border};">${sev.toUpperCase()}</span>`;
-}
-
-function formatTime(iso) {
-    if (!iso) return '--';
-    try {
-        const d = new Date(iso);
-        return d.toLocaleString('en-GB', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    } catch { return iso; }
-}
-
-function canTriggerDetection() {
-    return currentUser && (currentUser.role === 'admin' || currentUser.role === 'maintenance_engineer');
-}
-
-function canCreateAlertFromAnomaly() {
-    return currentUser && (currentUser.role === 'admin' || currentUser.role === 'maintenance_engineer');
-}
-
-async function loadCurrentUser() {
-    try {
-        currentUser = await Auth.fetchMe();
-    } catch (e) {
-        console.warn('Could not load user:', e);
+    function query(keys = Object.keys(filters)) {
+        const params = new URLSearchParams();
+        for (const key of keys) {
+            const value = byId(filters[key]).value.trim();
+            if (value) params.set(key, value);
+        }
+        return params;
     }
-    if (currentUser) {
-        const el = document.getElementById('pms-account-strip');
-        if (el) {
-            const initials = (currentUser.full_name || '?').split(' ').filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join('');
-            el.innerHTML = `
-                <div class="profile-trigger" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-                    <div class="account-avatar" style="width:32px;height:32px;border-radius:50%;background:var(--accent,#2563eb);color:#fff;display:flex;align-items:center;justify-content:center;font-size:0.8rem;font-weight:600;">${initials}</div>
-                    <div style="text-align:left;line-height:1.3;">
-                        <strong style="display:block;font-size:0.85rem;">${currentUser.full_name}</strong>
-                        <small style="display:block;font-size:0.72rem;opacity:0.7;">${currentUser.role.replace('_', ' ')}</small>
-                    </div>
-                </div>
-            `;
-        }
-        if (currentUser.role === 'admin') {
-            const navUsers = document.getElementById('navUsers');
-            if (navUsers) navUsers.style.display = '';
-        }
-        if (!canTriggerDetection()) {
-            document.getElementById('runDetectionBtn').disabled = true;
-            document.getElementById('runDetectionBtn').style.opacity = '0.4';
-            document.getElementById('anomHint').textContent = 'Detection trigger requires Maintenance Engineer or Admin role. Viewers can browse anomaly history.';
+
+    function metrics(total, counts = {}) {
+        byId('anomTotal').textContent = total;
+        for (const [level, id] of Object.entries(cards)) byId(id).textContent = counts[level] ?? '–';
+    }
+
+    const number = value => Number.isFinite(value) ? value.toFixed(4) : '–';
+
+    function validEvent(event) {
+        return ['event_id', 'dataset_id', 'unit_id', 'run_id', 'sensor', 'severity',
+            'detection_method', 'timestamp', 'status'].every(key => typeof event[key] === 'string') &&
+            Number.isInteger(event.cycle) && Number.isFinite(event.observed_value) && Number.isFinite(event.score);
+    }
+
+    async function showEvent(id) {
+        const version = ++detailRevision;
+        const detail = byId('anomDetail');
+        detail.textContent = 'Loading anomaly details…';
+        try {
+            const event = await ui.request('/api/anomalies/' + encodeURIComponent(id));
+            if (event.event_id !== id || !validEvent(event)) throw new Error('The backend returned an invalid anomaly.');
+            if (version !== detailRevision) return;
+            detail.replaceChildren(ui.element('strong', 'Anomaly ' + id));
+            const fields = [
+                ['Dataset', event.dataset_id], ['Engine', event.unit_id], ['Run', event.run_id],
+                ['Cycle', event.cycle], ['Sensor', event.sensor], ['Method', event.detection_method],
+                ['Observed', number(event.observed_value)], ['Score', number(event.score)],
+                ['Severity', event.severity], ['Detected', ui.time(event.timestamp)], ['Status', event.status],
+            ];
+            const list = ui.element('dl');
+            for (const [label, value] of fields) list.append(ui.element('dt', label), ui.element('dd', value));
+            detail.append(list, ui.button('Close details', () => {
+                detailRevision++;
+                detail.replaceChildren();
+            }));
+        } catch (error) {
+            if (version === detailRevision) detail.textContent = error.message;
         }
     }
-}
 
-async function loadAnomalies(datasetId, unitId) {
-    const tbody = document.getElementById('anomalyBody');
-    const errBox = document.getElementById('anomError');
-    errBox.style.display = 'none';
-
-    try {
-        const resp = await Auth.authedFetch(`/api/anomalies?dataset_id=${datasetId}&unit_id=${unitId}&limit=200`);
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
-        renderAnomalies(data.anomalies || []);
-        updateAnomalySummary(data.anomalies || []);
-    } catch (e) {
-        errBox.textContent = `Failed to load anomalies: ${e.message}`;
-        errBox.style.display = 'block';
-        tbody.innerHTML = '<tr><td colspan="10" class="soft" style="text-align:center;padding:28px;">Error loading anomalies.</td></tr>';
-    }
-}
-
-function updateAnomalySummary(anomalies) {
-    document.getElementById('anomTotal').textContent = anomalies.length;
-    document.getElementById('anomCritical').textContent = anomalies.filter(a => a.severity === 'critical').length;
-    document.getElementById('anomHigh').textContent = anomalies.filter(a => a.severity === 'high').length;
-    document.getElementById('anomZscore').textContent = anomalies.filter(a => a.detection_method === 'zscore').length;
-}
-
-function renderAnomalies(anomalies) {
-    const tbody = document.getElementById('anomalyBody');
-    if (!anomalies.length) {
-        tbody.innerHTML = '<tr><td colspan="10" class="soft" style="text-align:center;padding:28px;">No anomaly events found. Run detection to evaluate telemetry.</td></tr>';
-        return;
-    }
-
-    tbody.innerHTML = anomalies.map(a => {
-        const engineId = `${a.dataset_id}-${String(a.unit_id).padStart(3, '0')}`;
-        const canCreateAlert = canCreateAlertFromAnomaly();
-        const alertBtn = canCreateAlert
-            ? `<button class="anom-alert-btn" data-id="${a.event_id}" style="padding:3px 10px;border-radius:6px;border:1px solid var(--accent,#2563eb);background:transparent;color:var(--accent,#2563eb);cursor:pointer;font-size:0.78rem;">Create Alert</button>`
-            : '<span class="soft" style="font-size:0.78rem;">--</span>';
-
-        return `
-            <tr>
-                <td>${severityBadge(a.severity)}</td>
-                <td style="font-weight:600;">${a.sensor}</td>
-                <td style="font-size:0.82rem;">${a.detection_method}</td>
-                <td>${engineId}</td>
-                <td style="font-size:0.78rem;max-width:100px;overflow:hidden;text-overflow:ellipsis;" title="${a.run_id}">${a.run_id || '--'}</td>
-                <td>${a.cycle}</td>
-                <td>${a.observed_value.toFixed(4)}</td>
-                <td>${a.score.toFixed(4)}</td>
-                <td style="font-size:0.8rem;">${formatTime(a.timestamp)}</td>
-                <td>${alertBtn}</td>
-            </tr>`;
-    }).join('');
-
-    tbody.querySelectorAll('.anom-alert-btn').forEach(btn => {
-        btn.addEventListener('click', () => createAlertFromAnomaly(btn.dataset.id));
-    });
-}
-
-async function runDetection() {
-    if (!canTriggerDetection()) {
-        alert('You do not have permission to run detection. Requires Maintenance Engineer or Admin role.');
-        return;
-    }
-
-    const datasetId = document.getElementById('anomDataset').value;
-    const unitId = document.getElementById('anomUnit').value;
-    const runId = document.getElementById('anomRun').value.trim();
-
-    if (!runId) {
-        alert('Please enter a Run ID.');
-        return;
-    }
-
-    const btn = document.getElementById('runDetectionBtn');
-    const originalText = btn.innerHTML;
-    btn.disabled = true;
-    btn.innerHTML = '<span>Running...</span>';
-
-    try {
-        const resp = await Auth.authedFetch(
-            `/api/anomalies/detect?dataset_id=${datasetId}&unit_id=${unitId}&run_id=${encodeURIComponent(runId)}&lookback_hours=48`,
-            { method: 'POST' }
-        );
-        if (!resp.ok) {
-            const errBody = await resp.text();
-            throw new Error(`HTTP ${resp.status}: ${errBody}`);
+    async function promote(id) {
+        if (!canWrite || pendingPromotions.has(id)) return;
+        pendingPromotions.add(id);
+        try {
+            const data = await ui.request('/api/alerts/from-anomaly/' + encodeURIComponent(id), { method: 'POST' });
+            if (typeof data.triggered !== 'boolean') throw new Error('The backend returned an invalid promotion result.');
+            ui.message(status, data.triggered ? 'Alert created. Open Alert Center to manage it.' : data.message || 'No new alert.');
+        } catch (error) {
+            ui.message(status, error.message);
+        } finally {
+            pendingPromotions.delete(id);
         }
-        const data = await resp.json();
-        alert(`Detection complete.\nNew events: ${data.new_events}\nTotal detected: ${data.total_detected}\n${data.message}`);
-        // Reload the anomaly list
-        loadAnomalies(datasetId, unitId);
-    } catch (e) {
-        alert(`Detection failed: ${e.message}`);
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = originalText;
     }
-}
 
-async function createAlertFromAnomaly(eventId) {
-    try {
-        const resp = await Auth.authedFetch(`/api/alerts/from-anomaly/${eventId}`, { method: 'POST' });
-        if (resp.status === 403) {
-            alert('You do not have permission to create alerts from anomalies.');
+    function eventRow(event) {
+        const actions = ui.element('div');
+        actions.append(ui.button('Details', () => showEvent(event.event_id)));
+        if (canWrite && ['low', 'medium'].includes(event.severity)) {
+            actions.append(ui.button('Create alert', () => promote(event.event_id)));
+        }
+        return ui.row([
+            ui.badge(event.severity), event.sensor, event.detection_method,
+            event.dataset_id, event.unit_id, event.run_id, event.cycle, number(event.observed_value),
+            number(event.score), ui.time(event.timestamp), ui.badge(event.status), actions,
+        ]);
+    }
+
+    async function load() {
+        const version = ++revision;
+        const body = byId('anomalyBody');
+        ui.message('anomError', '');
+        ui.state(body, 12, 'Loading anomalies…');
+        metrics('–');
+        byId('anomPageInfo').textContent = 'Loading…';
+        byId('anomPrev').disabled = byId('anomNext').disabled = true;
+        const params = query();
+        params.set('limit', size);
+        params.set('offset', offset);
+        try {
+            if (!params.has('unit_id')) throw new Error('Enter an engine unit to view its anomaly history.');
+            const data = await ui.request('/api/anomalies?' + params);
+            const rows = ui.page(data, 'anomalies', 'event_id');
+            if (!rows.every(validEvent)) throw new Error('The backend returned invalid anomalies.');
+            if (!Object.keys(cards).every(level => ui.count(data.severity_counts?.[level]))) {
+                throw new Error('The backend returned invalid anomaly statistics.');
+            }
+            if (version !== revision) return;
+            if (offset > 0 && offset >= data.total) {
+                offset = Math.max(0, Math.ceil(data.total / size) - 1) * size;
+                return load();
+            }
+            if (rows.length) body.replaceChildren(...rows.map(eventRow));
+            else ui.state(body, 12, 'No anomalies match these filters.');
+            metrics(data.total, data.severity_counts);
+            byId('anomPageInfo').textContent = data.total + ' total · Page ' +
+                (offset / size + 1) + ' of ' + Math.max(1, Math.ceil(data.total / size));
+            byId('anomPrev').disabled = offset === 0;
+            byId('anomNext').disabled = offset + size >= data.total;
+        } catch (error) {
+            if (version !== revision) return;
+            ui.message('anomError', error.message);
+            ui.state(body, 12, 'Anomaly history is unavailable.');
+            byId('anomPageInfo').textContent = '–';
+        }
+    }
+
+    async function runDetection() {
+        if (!canWrite) return;
+        const params = query(['dataset_id', 'unit_id', 'run_id']);
+        if (!params.has('run_id') || !params.has('unit_id')) {
+            ui.message(status, 'Enter an engine unit and run ID to start detection.');
             return;
         }
-        const data = await resp.json();
-        if (data.triggered) {
-            alert(`Alert created: ${data.alert.message}`);
-        } else {
-            alert(data.message);
+        const btn = byId('runDetectionBtn');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        ui.message(status, 'Running detection…');
+        try {
+            const data = await ui.request('/api/anomalies/detect?' + params, { method: 'POST' }, 30000);
+            if (!ui.count(data.new_events)) throw new Error('The backend returned an invalid detection result.');
+            ui.message(status, (data.message || 'Detection complete.') + ' ' +
+                (data.suppressed_events ?? 0) + ' suppressed · ' + (data.conflicting_events ?? 0) +
+                ' conflicts · ' + (data.alerts_created ?? 0) + ' alerts created.');
+            const details = byId('anomSuppression');
+            details.replaceChildren();
+            if (Array.isArray(data.suppressed) && data.suppressed.length) {
+                const list = ui.element('ul');
+                for (const event of data.suppressed.filter(Boolean).slice(0, 50)) {
+                    list.append(ui.element('li', [event.severity, event.sensor, event.detection_method,
+                        'cycle ' + event.cycle, event.reason].join(' · ')));
+                }
+                details.append(ui.element('strong', 'Suppression details (up to 50)'), list);
+            }
+            offset = 0;
+            await load();
+        } catch (error) {
+            ui.message(status, error.message);
+        } finally {
+            btn.disabled = false;
         }
-    } catch (e) {
-        alert(`Failed to create alert: ${e.message}`);
     }
-}
 
-document.addEventListener('DOMContentLoaded', async () => {
-    await loadCurrentUser();
-    // Load default anomaly list
-    const datasetId = document.getElementById('anomDataset').value;
-    const unitId = document.getElementById('anomUnit').value;
-    await loadAnomalies(datasetId, unitId);
-
-    document.getElementById('runDetectionBtn').addEventListener('click', runDetection);
-});
+    document.addEventListener('DOMContentLoaded', async () => {
+        const resetPage = () => {
+            offset = 0;
+            return load();
+        };
+        for (const id of Object.values(filters)) byId(id).addEventListener('change', resetPage);
+        byId('anomRefresh').addEventListener('click', load);
+        byId('anomReset').addEventListener('click', () => {
+            byId('anomDataset').value = 'FD001';
+            byId('anomUnit').value = '1';
+            for (const key of ['run_id', 'severity', 'detection_method', 'status']) byId(filters[key]).value = '';
+            resetPage();
+        });
+        byId('anomPrev').addEventListener('click', () => { offset -= size; load(); });
+        byId('anomNext').addEventListener('click', () => { offset += size; load(); });
+        byId('runDetectionBtn').addEventListener('click', runDetection);
+        try {
+            const user = await ui.account();
+            canWrite = ['admin', 'maintenance_engineer'].includes(user.role);
+            byId('runDetectionBtn').disabled = !canWrite;
+            if (!canWrite) byId('anomHint').textContent = 'Your role can browse anomaly history.';
+            const id = new URLSearchParams(window.location.search).get('event_id');
+            if (id) showEvent(id);
+            await load();
+        } catch (error) {
+            ui.message('anomError', error.message);
+            ui.state(byId('anomalyBody'), 12, 'Anomaly history is unavailable.');
+        }
+    });
+})();
