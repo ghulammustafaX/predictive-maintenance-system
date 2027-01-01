@@ -11,6 +11,28 @@
     <link rel="stylesheet" href="../authentication/auth-shared.css">
     <link rel="stylesheet" href="dashboard.css">
     <link rel="icon" type="image/svg+xml" href="../assets/favicon/favicon-light.svg">
+    <style>
+        #alertFilters,.alert-actions {display:flex; flex-wrap:wrap; align-items:end; gap:8px}
+        #alertFilters {gap:14px; margin:16px 0 20px}
+        #alertFilters label {display:grid; flex:1 1 114px; min-width:0; gap:6px; color:var(--muted); font-size:.86rem}
+        #alertFilters :is(input,select) {width:100%; min-width:0; padding:9px; border:1px solid var(--border); border-radius:8px; background:var(--surface-strong); color:var(--text); font:inherit}
+        #alertFilters button[type=submit] {background:var(--accent); color:white}
+        #alertsTable td {vertical-align:top; padding:14px 12px}
+        #alertsTable td:first-child {min-width:225px; max-width:390px}
+        #alertsTable td:nth-child(3) {min-width:130px}
+        #alertsTable small,#alertDetails dt {display:block; color:var(--muted); margin:5px 0; font-size:.8rem}
+        #alertsTable,#alertDetails {overflow-wrap:anywhere}
+        #alertsTable a,#alertDetails a {color:var(--accent)}
+        #alertsTable .btn-refresh {padding:6px 10px}
+        #alertDetails {padding:18px; border:1px solid var(--border); border-left:4px solid var(--accent); border-radius:var(--radius-md); margin-bottom:18px}
+        #alertDetails[hidden],#moreAudit[hidden] {display:none}
+        #alertDetails dl {display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px}
+        #alertDetails dd {margin:0}
+        #alertDetails h4 {margin:16px 0 6px}
+        #auditHistory p {padding:8px 0; border-bottom:1px solid var(--border)}
+        #alertDetails :is(p,dl) {margin:8px 0}
+        #alertsMessage {margin-bottom:12px}
+    </style>
 </head>
 
 <body>
@@ -107,7 +129,7 @@
                     <div class="metric-card">
                         <div class="tag">Critical</div>
                         <div class="stat" id="criticalCount">--</div>
-                        <div class="sub">High-severity open</div>
+                        <div class="sub">Open critical alerts</div>
                     </div>
                 </section>
 
@@ -118,20 +140,36 @@
                                 <h3>Alert History</h3>
                                 <p>Filter and review all persisted alerts. Acknowledge or resolve based on your role.</p>
                             </div>
-                            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                                <select id="statusFilter" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border,#ddd);background:var(--surface,#fff);color:inherit;">
-                                    <option value="">All statuses</option>
-                                    <option value="open">Open</option>
-                                    <option value="acknowledged">Acknowledged</option>
-                                    <option value="resolved">Resolved</option>
-                                </select>
-                                <select id="severityFilter" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border,#ddd);background:var(--surface,#fff);color:inherit;">
-                                    <option value="">All severities</option>
-                                    <option value="warning">Warning</option>
-                                    <option value="critical">Critical</option>
-                                </select>
-                            </div>
                         </div>
+                        <form id="alertFilters">
+                            <label>Dataset<input name="dataset_id" id="datasetFilter" placeholder="FD001" maxlength="64" pattern="[A-Za-z0-9_.\-]+"></label>
+                            <label>Engine<input name="unit_id" id="unitFilter" placeholder="Unit ID" maxlength="32" pattern="[1-9][0-9]{0,18}(\.0+)?"></label>
+                            <label>Run<input name="run_id" id="runFilter" placeholder="Run ID" maxlength="128" pattern="[A-Za-z0-9_.\-]+"></label>
+                            <label>Type<select id="typeFilter" name="alert_type">
+                                <option value="">All types</option><option value="rul_low">Low RUL</option><option value="anomaly">Anomaly</option>
+                            </select></label>
+                            <label>Severity<select id="severityFilter" name="severity">
+                                <option value="">All severities</option><option>critical</option><option>high</option>
+                                <option>warning</option><option>medium</option><option>low</option>
+                            </select></label>
+                            <label>Status<select id="statusFilter" name="status">
+                                <option value="">All statuses</option><option>open</option><option>acknowledged</option><option>resolved</option>
+                            </select></label>
+                            <div class="alert-actions">
+                                <button type="submit" class="btn-refresh">Apply</button>
+                                <button type="reset" id="resetFilters" class="btn-refresh">Reset</button>
+                            </div>
+                        </form>
+                        <section id="alertDetails" hidden tabindex="-1" aria-labelledby="detailTitle">
+                            <div class="panel-head"><h3 id="detailTitle">Alert details</h3>
+                                <button class="btn-refresh" id="closeDetails">Close</button></div>
+                            <div id="detailFacts"></div>
+                            <h4>Email notification</h4>
+                            <p id="mailStatus" role="status"></p>
+                            <h4>Audit history</h4>
+                            <div id="auditHistory" aria-live="polite"></div>
+                            <button id="moreAudit" class="btn-refresh" hidden>Load more history</button>
+                        </section>
 
                         <p id="alertsMessage" role="status"></p>
                         <p id="alertsSummaryError" role="status"></p>
@@ -141,19 +179,12 @@
                             <table id="alertsTable">
                                 <thead>
                                     <tr>
-                                        <th>Severity</th>
-                                        <th>Type</th>
-                                        <th>Source anomaly</th><th>Dataset / Engine</th>
-                                        <th>Run</th>
-                                        <th>Cycle</th>
-                                        <th>Message</th>
-                                        <th>Status</th>
-                                        <th>Created</th><th>Acknowledged</th><th>Resolved</th>
-                                        <th style="width:110px;min-width:110px;">Actions</th>
+                                        <th>Alert</th><th>Severity</th><th>Engine / Run</th>
+                                        <th>Status</th><th>Created</th><th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody id="alertsBody">
-                                    <tr><td colspan="12" class="soft" style="text-align:center;padding:28px;">Loading alerts...</td></tr>
+                                    <tr><td colspan="6" class="soft" style="text-align:center;padding:28px;">Loading alerts...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -175,7 +206,6 @@
         window.PMS_LOGIN_PATH = '../authentication/login.html';
         window.PMS_CHANGE_PASSWORD_PATH = '../authentication/change-password.html';
         window.PMS_PROFILE_PATH = '../authentication/profile.html';
-        window.PMS_API_BASE = 'http://127.0.0.1:8000';
     </script>
     <script src="../authentication/auth-shared.js"></script>
     <script>Auth.requireAuth();</script>
