@@ -1,0 +1,32 @@
+.maintenance {display:grid; gap:18px; min-width:0; overflow-wrap:anywhere}
+.maintenance .panel {min-width:0; border:1px solid var(--border); background:var(--surface-strong); border-radius:16px; padding:18px}
+.maintenance [hidden] {display:none}
+.maintenance :is(p,h3,h4,form) {margin:10px 0}
+.maintenance .tools {display:flex; gap:12px; align-items:end; flex-wrap:wrap}
+.maintenance label {display:grid; gap:5px; flex:1 1 150px; min-width:0; color:var(--muted); font-size:.88rem}
+.maintenance :is(input,textarea,select,button) {padding:10px; min-width:0; font:inherit; border:1px solid var(--border); border-radius:9px; background:var(--surface-strong); color:var(--text)}
+.maintenance textarea {min-height:86px; resize:vertical}
+.maintenance button {color:var(--accent); cursor:pointer; font-weight:600; white-space:normal; overflow-wrap:anywhere}
+.maintenance button:disabled {opacity:.5; cursor:default}
+.maintenance :focus-visible {outline:3px solid var(--accent); outline-offset:2px}
+.maintenance form button:first-of-type {background:var(--accent); color:white}
+.maintenance .scroll {overflow:auto; margin:12px 0}
+.maintenance table {border-collapse:collapse; width:100%; min-width:740px; text-align:left}
+.maintenance :is(td,th) {border-bottom:1px solid var(--border); padding:10px; max-width:240px; white-space:normal}
+.maintenance progress {display:block; width:100px; accent-color:var(--accent)}
+#summary {display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:8px}
+#summary div {background:var(--surface-strong); border:1px solid var(--border); border-radius:12px; padding:12px; text-transform:capitalize}
+#summary strong {display:block; font-size:1.5rem}
+#summary div:first-child {background:var(--accent); color:white}
+.maintenance .days {display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:5px; margin:15px 0}
+.days article {border:1px solid var(--border); border-radius:8px; padding:6px; min-height:88px}
+.days article.current {border-color:var(--accent)}
+.maintenance .entry {display:block; text-align:left; width:100%; margin:6px 0; font-size:.83rem; border-left:4px solid var(--accent)}
+.maintenance .late {border-left-color:#db593b}
+.maintenance .done {border-left-color:#219870}
+.maintenance .days.agenda {grid-template-columns:1fr}
+@media(max-width:950px) {
+  .maintenance .days {grid-template-columns:1fr}
+  .days article {grid-column:auto!important; min-height:auto}
+  .maintenance .panel {padding:10px}
+}
