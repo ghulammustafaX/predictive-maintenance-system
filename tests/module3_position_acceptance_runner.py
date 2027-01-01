@@ -19,7 +19,6 @@ if os.environ.get("SENSOR_TOPIC") != topic or os.environ.get("CONSUMER_GROUP") !
 role = sys.argv[1]
 sys.path.insert(0, "/app/src")
 import kafka_batch_consumer as batch
-import kafka_consumer as legacy
 
 if role in {"fault", "peer"}:
     # Prefix controls range-assignor member ordering; all other consumer
@@ -67,14 +66,10 @@ if role in {"fault", "peer"}:
     batch.PartitionIsolatingBatchWorker.on_partitions_revoked = trace_revoked
     batch.PartitionIsolatingBatchWorker.on_partitions_assigned = trace_assigned
 
+    create_worker_consumer = batch.create_batch_consumer
+
     def create_consumer():
-        consumer = legacy.KafkaConsumer(
-            bootstrap_servers=legacy.KAFKA_BROKER, group_id=legacy.CONSUMER_GROUP,
-            client_id=client_id, value_deserializer=lambda value: value,
-            auto_offset_reset="earliest", enable_auto_commit=False,
-            max_poll_records=legacy.MAX_POLL_RECORDS,
-            max_poll_interval_ms=legacy.MAX_POLL_INTERVAL_MS,
-        )
+        consumer = create_worker_consumer(client_id=client_id)
         for name in ('committed', 'position', 'seek'):
             original = getattr(consumer, name)
             def traced(tp, *args, _name=name, _original=original, **kwargs):
