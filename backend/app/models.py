@@ -24,7 +24,7 @@ def _now() -> datetime:
     # value loaded back from the DB. Postgres preserves tzinfo fine, but
     # being consistently naive-UTC everywhere works correctly on BOTH,
     # which matters since dev uses SQLite and prod uses Postgres.
-    return datetime.utcnow()
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def _event_now() -> datetime:

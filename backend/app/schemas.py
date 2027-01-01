@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from app.models import AuthProvider, UserRole
 
@@ -29,8 +29,7 @@ class UserOut(BaseModel):
     is_verified: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LoginRequest(BaseModel):
@@ -45,7 +44,7 @@ class TokenPair(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(max_length=8192)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -63,8 +62,12 @@ class ForgotPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str
+    token: str = Field(max_length=256)
     new_password: str
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(max_length=256)
 
 
 class MessageResponse(BaseModel):
@@ -72,7 +75,11 @@ class MessageResponse(BaseModel):
 
 
 class GoogleLoginRequest(BaseModel):
-    id_token: str
+    id_token: str = Field(max_length=16384)
+
+
+class GoogleLinkRequest(GoogleLoginRequest):
+    current_password: str
 
 
 class AuthConfigResponse(BaseModel):
@@ -89,10 +96,10 @@ class UserListOut(BaseModel):
     email: str
     full_name: str
     role: UserRole
+    auth_provider: AuthProvider
     is_active: bool
     is_verified: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
