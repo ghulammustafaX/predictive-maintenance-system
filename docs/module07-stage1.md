@@ -1,0 +1,23 @@
+# Module 07 Stage 1 detection
+
+The existing anomaly endpoint uses Z-score and threshold detection. Isolation Forest exposes explicit offline fitting and prediction interfaces in the same Python module. The endpoint requires no new model artifact, database columns, or API parameters.
+
+## Z-score and threshold rules
+
+Z-score uses population standard deviation over up to 100 preceding usable cycles in the same dataset, unit, and run. A sensor needs at least 10 finite historical readings by default. Z-score evaluation is skipped when the baseline standard deviation falls below the configured floor. The score is the absolute Z-score, so both tails can emit events. Configure the window, history minimum, deviation floor, and four severity boundaries through keyword arguments.
+
+Input rows are ordered by positive integer cycle. Identical duplicates count once. Conflicting duplicates within an input batch are discarded, and evaluation rows take precedence over history at matching cycles. Untagged telemetry inherits the caller's identity, so callers supplying mixed streams must include their identity tags. Timestamps are serialized in UTC. Missing or invalid timestamps use the Unix epoch as an explicit deterministic fallback.
+
+Threshold rules accept one or two finite bounds per sensor. Boundaries are inclusive for healthy readings. A breach is scored as its distance outside the bound divided by 5% of the bound's absolute magnitude, with a small denominator floor. Configure the catalogue and severity boundaries independently of Z-score. Missing or non-finite readings are skipped. Use an empty catalogue to disable threshold detection.
+
+The built-in values are legacy engineering references retained for endpoint compatibility. FD001 and FD003 each have a single operating condition, while FD002 and FD004 have six. A raw reading can move with operating condition, so one global catalogue can overflag regime transitions or miss deviations within a regime. The bounds have no measured operating-point calibration on any of FD001–FD004. Treat these events as checks against legacy references. An experimentally calibrated catalogue should record its dataset, operating regime, reference population, fitting procedure, and held-out evaluation evidence. Stage 1 introduces no new bounds.
+
+## Isolation Forest
+
+Choose the reference population before inspecting held-out data. Use sensor rows from the designated training cohort, such as a documented early-life cycle range from training engines for the target dataset and operating regime. Choose the cohort and range independently of validation and test readings and RUL labels. Fit one model per intended population. Supply rows with split set to train and explicit dataset, unit, run, and cycle identifiers. The fit validates complete finite feature inputs and a minimum unique row count before fitting. Other fields, including target labels, never enter the feature matrix.
+
+Use stable dataset and engine identifiers across runs. Prediction rejects rows tagged train and any dataset/unit pair used for fitting, including repeat runs of the same engine. For C-MAPSS source files that restart unit numbering by partition, qualify unit identifiers with the source cohort so independent engines with the same numeric index remain distinct. Derive identifiers from source provenance before fitting or prediction. The split tag is a caller-supplied assertion of provenance.
+
+Fitting sorts rows by identity and cycle, uses a fixed seed and feature order, and collapses duplicate rows. Prediction uses the same ordered feature names, regardless of dictionary key order, and rejects conflicting explicit feature order. A negative decision function emits an isolation_forest event with sensor set to multivariate. The signed decision is observed_value and its magnitude is score. Severity defaults to low pending calibration of multivariate risk.
+
+The fitted model exposes artifact_version, a SHA-256 fingerprint of the schema revision, scikit-learn version, ordered features, settings, and canonical reference identities and values. If persisting a fitted estimator later, record this fingerprint with the manifest, immutable reference source and selection criteria, and exact dependency versions. Stage 1 writes no estimator artifacts. Synthetic fixtures verify the interfaces and reproducibility. FD001–FD004 model fitting, validation, and severity calibration remain pending.
