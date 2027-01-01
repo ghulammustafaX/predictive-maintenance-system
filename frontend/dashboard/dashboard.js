@@ -7,18 +7,23 @@
 Auth.requireAuth();
 
 // Render account information in the sidebar footer
+let sidebarRevision = 0;
+let sidebarEvents;
 async function renderSidebarProfile() {
     const el = document.getElementById('pms-account-strip');
     if (!el) return;
     if (!Auth.isLoggedIn()) return;
+    const revision = ++sidebarRevision;
     let user;
     try {
         user = await Auth.fetchMe();
-    } catch (error) {
-        console.warn('[Dashboard] Account profile unavailable:', error.message);
+    } catch {
+        if (revision === sidebarRevision) document.getElementById('navUsers')?.setAttribute('style', 'display:none');
         return;
     }
-    if (!user) return;
+    if (!user || revision !== sidebarRevision) return;
+    sidebarEvents?.abort();
+    sidebarEvents = new AbortController();
 
     const initials = user.full_name
         .split(' ')
@@ -30,37 +35,37 @@ async function renderSidebarProfile() {
     const changePasswordPath = window.PMS_CHANGE_PASSWORD_PATH || '../authentication/change-password.html';
 
     el.innerHTML = `
-        <div class="profile-trigger" id="profileTrigger">
-            <div class="account-avatar" aria-hidden="true">${initials}</div>
+        <button type="button" class="profile-trigger" id="profileTrigger" aria-expanded="false" aria-controls="profilePopover" style="width:100%;color:inherit;font:inherit;text-align:left;">
+            <div class="account-avatar" aria-hidden="true">${escapeAuthHtml(initials)}</div>
             <div class="account-chip">
-                <strong>${user.full_name}</strong>
-                <small>${user.role.replace('_', ' ')}</small>
+                <strong>${escapeAuthHtml(user.full_name)}</strong>
+                <small>${escapeAuthHtml(user.role.replaceAll("_", " "))}</small>
             </div>
             <!-- Chevron up to indicate popping up -->
             <svg class="chevron-icon" viewBox="0 0 24 24">
                 <polyline points="18 15 12 9 6 15"></polyline>
             </svg>
-        </div>
+        </button>
         
         <div class="profile-popover" id="profilePopover">
             <div class="popover-header">
-                <div class="large-avatar" aria-hidden="true">${initials}</div>
+                <div class="large-avatar" aria-hidden="true">${escapeAuthHtml(initials)}</div>
                 <div class="user-details">
-                    <h4>${user.full_name}</h4>
-                    <p class="email">${user.email}</p>
-                    <span class="role-badge">${user.role.replace('_', ' ')}</span>
+                    <h4>${escapeAuthHtml(user.full_name)}</h4>
+                    <p class="email">${escapeAuthHtml(user.email)}</p>
+                    <span class="role-badge">${escapeAuthHtml(user.role.replaceAll("_", " "))}</span>
                 </div>
             </div>
             <div class="popover-divider"></div>
             <div class="popover-menu">
-                <a class="popover-item disabled" href="#" onclick="event.preventDefault();">
+                <a class="popover-item" href="../authentication/profile.html">
                     <svg class="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
                         <circle cx="12" cy="7" r="4"></circle>
                     </svg>
-                    <span>Edit Profile (Disabled)</span>
+                    <span>Profile settings</span>
                 </a>
-                <a class="popover-item" href="${changePasswordPath}">
+                <a class="popover-item" href="${escapeAuthHtml(changePasswordPath)}">
                     <svg class="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                         <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
@@ -83,31 +88,31 @@ async function renderSidebarProfile() {
     const popover = document.getElementById('profilePopover');
     const logoutBtn = document.getElementById('popoverLogoutBtn');
 
-    trigger.addEventListener('click', (e) => {
-        e.stopPropagation();
-        popover.classList.toggle('active');
-    });
-
-    popover.addEventListener('click', (e) => {
-        e.stopPropagation();
-    });
-
-    document.addEventListener('click', () => {
-        popover.classList.remove('active');
-    });
-
+    const setExpanded = open => {
+        popover.classList.toggle('active', open);
+        trigger.setAttribute('aria-expanded', String(open));
+    };
+    trigger.addEventListener('click', () => setExpanded(!popover.classList.contains('active')));
+    document.addEventListener('click', event => {
+        if (!el.contains(event.target)) setExpanded(false);
+    }, {signal: sidebarEvents.signal});
+    el.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && popover.classList.contains('active')) {
+            setExpanded(false);
+            trigger.focus();
+        }
+    }, {signal: sidebarEvents.signal});
     logoutBtn.addEventListener('click', () => {
+        logoutBtn.disabled = true;
         Auth.logout();
     });
 
-    // Reveal the Users nav link for admins only
-    if (user.role === 'admin') {
-        const navUsers = document.getElementById('navUsers');
-        if (navUsers) navUsers.style.display = '';
-    }
+    const navUsers = document.getElementById('navUsers');
+    if (navUsers) navUsers.style.display = user.role === 'admin' ? '' : 'none';
 }
 
 renderSidebarProfile();
+window.addEventListener('focus', renderSidebarProfile);
 
 const POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 8000;
@@ -311,8 +316,8 @@ function renderTable(rows, isOnline = true, emptyMessage = '') {
     state.tableState = 'data';
     elements.dataTable.innerHTML = rows.map((row) => `
         <tr>
-            <td>${formatTimestamp(row.timestamp)}</td>
-            <td>${state.selectedEngine || '--'}</td>
+            <td>${escapeAuthHtml(formatTimestamp(row.timestamp))}</td>
+            <td>${escapeAuthHtml(state.selectedEngine || "--")}</td>
             <td>${valueOrDash(row.cycle, 0)}</td>
             <td>${valueOrDash(row.sensor_1)}</td>
             <td>${valueOrDash(row.sensor_2)}</td>
@@ -514,7 +519,7 @@ function setOnlineState(status, message) {
         elements.statusNote.textContent = message;
     } else {
         if (state.lastSuccessTime) {
-            elements.statusNote.innerHTML = `${message}<br><small style="color: var(--muted); font-size: 0.8rem; margin-top: 4px; display: block;">Last successful sync: ${df.format(state.lastSuccessTime)}</small>`;
+            elements.statusNote.innerHTML = `${escapeAuthHtml(message)}<br><small style="color: var(--muted); font-size: 0.8rem; margin-top: 4px; display: block;">Last successful sync: ${df.format(state.lastSuccessTime)}</small>`;
         } else {
             elements.statusNote.textContent = message;
         }

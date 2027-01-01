@@ -29,20 +29,22 @@ let currentUser = null;
 // ---------- helpers ----------------------------------------------------------
 
 function roleBadge(role) {
-    const c = ROLE_COLORS[role] || ROLE_COLORS.viewer;
+    const c = Object.hasOwn(ROLE_COLORS, role) ? ROLE_COLORS[role] : ROLE_COLORS.viewer;
     return `<span style="padding:2px 10px;border-radius:12px;font-size:0.76rem;font-weight:600;` +
-           `background:${c.bg};color:${c.fg};">${ROLE_LABELS[role] || role}</span>`;
+           `background:${c.bg};color:${c.fg};">${escapeAuthHtml(Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : role)}</span>`;
 }
 
 function statusDot(active, verified) {
-    if (!active)   return '<span style="color:#c00;font-size:0.8rem;">● Disabled</span>';
-    if (!verified) return '<span style="color:#880;font-size:0.8rem;">● Unverified</span>';
-    return '<span style="color:#060;font-size:0.8rem;">● Active</span>';
+    const color = active ? (verified ? '#060' : '#880') : '#c00';
+    const state = active ? 'Active' : 'Disabled';
+    const verification = verified ? 'Verified' : 'Unverified';
+    return '<span style="color:' + color + ';font-size:.8rem">● ' + state + ' · ' + verification + '</span>';
 }
+
 
 function formatTs(iso) {
     if (!iso) return '--';
-    try { return new Date(iso).toLocaleString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' }); }
+    try { return new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(iso) ? iso : iso + 'Z').toLocaleString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' }); }
     catch { return iso; }
 }
 
@@ -118,171 +120,219 @@ function buildAccountStrip(user) {
         <div style="display:flex;align-items:center;gap:8px;padding:4px 0;">
             <div style="width:32px;height:32px;border-radius:50%;background:var(--accent,#2563eb);
                         color:#fff;display:flex;align-items:center;justify-content:center;
-                        font-size:0.8rem;font-weight:600;flex-shrink:0;">${initials}</div>
+                        font-size:0.8rem;font-weight:600;flex-shrink:0;">${escapeAuthHtml(initials)}</div>
             <div style="text-align:left;line-height:1.3;min-width:0;">
-                <strong style="display:block;font-size:0.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${user.full_name}</strong>
-                <small style="display:block;font-size:0.72rem;opacity:0.7;">${(user.role || '').replace(/_/g,' ')}</small>
+                <strong style="display:block;font-size:0.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeAuthHtml(user.full_name)}</strong>
+                <small style="display:block;font-size:0.72rem;opacity:0.7;">${escapeAuthHtml((user.role || "").replaceAll("_", " "))}</small>
             </div>
         </div>`;
 }
 
-// ---------- load users -------------------------------------------------------
+// ---------- bounded directory and audit pages ---------------------------------
 
-async function loadUsers() {
-    const tbody = document.getElementById('usersBody');
-    try {
-        const resp = await Auth.authedFetch('/api/auth/users');
-        if (resp.status === 403) {
-            document.getElementById('accessDenied').style.display = '';
-            document.getElementById('usersSection').style.display = 'none';
-            tbody.innerHTML = '';
-            return;
-        }
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+const PAGE_SIZE = 25;
+const saving = new Set();
+const pages = {
+    users: {offset: 0, sequence: 0},
+    audit: {offset: 0, sequence: 0},
+};
+let canAdmin = false;
 
-        const users = await resp.json();
-        document.getElementById('userCount').textContent = users.length + ' users';
-        document.getElementById('usersSection').style.display = '';
-        document.getElementById('accessDenied').style.display = 'none';
+function showDenied() {
+    canAdmin = false;
+    pages.users.sequence++;
+    pages.audit.sequence++;
+    document.getElementById('accessDenied').style.display = '';
+    document.getElementById('usersSection').style.display = 'none';
+    document.getElementById('refreshUsersBtn').disabled = true;
+    document.getElementById('usersBody').replaceChildren();
+    document.getElementById('auditBody').replaceChildren();
+}
 
-        tbody.innerHTML = users.map(u => {
-            const isSelf = currentUser && u.id === currentUser.id;
-            const roleSelect = isSelf
-                ? `<em class="soft" style="font-size:0.8rem;">Cannot change own role</em>`
-                : `<select data-uid="${u.id}" data-current="${u.role}" class="role-select"
-                           style="padding:4px 8px;border-radius:6px;border:1px solid var(--border,#ddd);
-                                  background:var(--surface,#fff);color:inherit;font-size:0.82rem;">
-                       ${ROLES.map(r => `<option value="${r}"${r === u.role ? ' selected' : ''}>${ROLE_LABELS[r]}</option>`).join('')}
-                   </select>`;
-            const saveBtn = isSelf ? '' :
-                `<button class="save-role-btn" data-uid="${u.id}"
-                         style="padding:4px 12px;border-radius:6px;border:1px solid var(--accent,#2563eb);
-                                background:transparent;color:var(--accent,#2563eb);cursor:pointer;font-size:0.8rem;">
-                     Save
-                 </button>`;
+function tableMessage(body, columns, message) {
+    const row = document.createElement('tr');
+    const cell = document.createElement('td');
+    cell.colSpan = columns;
+    cell.className = 'soft';
+    cell.style.cssText = 'text-align:center;padding:28px';
+    cell.textContent = message;
+    row.append(cell);
+    body.replaceChildren(row);
+}
 
-            return `<tr>
-                <td style="font-weight:500;">${u.full_name}</td>
-                <td style="font-size:0.82rem;">${u.email}</td>
-                <td id="rolebadge-${u.id}">${roleBadge(u.role)}</td>
-                <td>${statusDot(u.is_active, u.is_verified)}</td>
-                <td style="font-size:0.8rem;">${(u.auth_provider || '').replace(/_/g,' ')}</td>
-                <td style="font-size:0.8rem;">${formatTs(u.created_at)}</td>
-                <td>${roleSelect}</td>
-                <td>${saveBtn}</td>
-            </tr>`;
-        }).join('');
+function pageControls(name, hasMore, count) {
+    const {offset} = pages[name];
+    document.getElementById(name + 'Prev').disabled = offset === 0;
+    document.getElementById(name + 'Next').disabled = !hasMore;
+    document.getElementById(name + 'Page').textContent = count ?
+        'Page ' + (offset / PAGE_SIZE + 1) : 'No results';
+}
 
-        // wire save buttons
-        tbody.querySelectorAll('.save-role-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const uid = btn.dataset.uid;
-                const sel = tbody.querySelector(`.role-select[data-uid="${uid}"]`);
-                if (sel) saveRole(uid, sel.value, sel.dataset.current);
-            });
-        });
-
-    } catch (e) {
-        tbody.innerHTML = `<tr><td colspan="8" class="soft" style="text-align:center;padding:28px;">Error loading users: ${e.message}</td></tr>`;
+function setFilters(params, mapping) {
+    for (const [key, id] of Object.entries(mapping)) {
+        const value = document.getElementById(id).value.trim();
+        if (value) params.set(key, value);
     }
 }
 
-// ---------- save role --------------------------------------------------------
+function renderUsers(tbody, users) {
+    tbody.innerHTML = users.map(user => {
+        const id = escapeAuthHtml(user.id);
+        const canEdit = user.id !== currentUser.id;
+        const disabled = saving.has(user.id) ? ' disabled' : '';
+        const options = ROLES.map(role => '<option value="' + role + '"' +
+            (role === user.role ? ' selected' : '') + '>' + ROLE_LABELS[role] + '</option>').join('');
+        const select = canEdit ? '<select class="role-select" aria-label="New role"' + disabled + '>' + options + '</select>'
+            : '<em class="soft">Cannot change own role</em>';
+        const button = canEdit ? '<button type="button" class="btn-refresh save-role-btn" data-uid="' + id +
+            '" data-role="' + escapeAuthHtml(user.role) + '"' + disabled + '>Save</button>' : '';
+        return '<tr><td>' + escapeAuthHtml(user.full_name) + '</td><td>' + escapeAuthHtml(user.email) +
+            '</td><td>' + roleBadge(user.role) + '</td><td>' + statusDot(user.is_active, user.is_verified) +
+            '</td><td>' + escapeAuthHtml((user.auth_provider || '').replaceAll('_', ' ')) + '</td><td>' +
+            escapeAuthHtml(formatTs(user.created_at)) + '</td><td>' + select + '</td><td>' + button + '</td></tr>';
+    }).join('');
+}
 
-async function saveRole(userId, newRole, oldRole) {
-    if (newRole === oldRole) { toast('Role unchanged — nothing to save.', true); return; }
+function renderAudits(tbody, entries) {
+    tbody.innerHTML = entries.map(item => '<tr><td>' + escapeAuthHtml(formatTs(item.timestamp)) + '</td><td>' +
+        escapeAuthHtml(item.actor_email || item.actor_user_id || '—') + '</td><td>' +
+        escapeAuthHtml(item.target_user_id || '—') + '</td><td>' + escapeAuthHtml(item.event) + '</td><td>' +
+        escapeAuthHtml(item.detail || '—') + '</td></tr>').join('');
+}
 
-    const confirmMsg = `Change role from "${ROLE_LABELS[oldRole] || oldRole}" to "${ROLE_LABELS[newRole] || newRole}"?`;
-    if (!confirm(confirmMsg)) return;
+async function loadPage(name) {
+    if (!canAdmin) return;
+    const page = pages[name];
+    const sequence = ++page.sequence;
+    const users = name === 'users';
+    const body = document.getElementById(users ? 'usersBody' : 'auditBody');
+    const cols = users ? 8 : 5;
+    tableMessage(body, cols, users ? 'Loading users…' : 'Loading audit events…');
+    document.getElementById(name + 'Prev').disabled = true;
+    document.getElementById(name + 'Next').disabled = true;
+    if (users) document.getElementById('userCount').textContent = 'Loading…';
+    const params = new URLSearchParams({limit: PAGE_SIZE, offset: page.offset});
+    setFilters(params, users ? {
+        q: 'userSearch', role: 'userRoleFilter', is_active: 'userActiveFilter',
+        is_verified: 'userVerifiedFilter', auth_provider: 'userProviderFilter',
+    } : {event: 'auditEventFilter', actor_user_id: 'auditActorFilter'});
 
     try {
-        const resp = await Auth.authedFetch(`/api/auth/users/${userId}/role`, {
+        const response = await Auth.authedFetch('/api/auth/' + name + '?' + params);
+        if (sequence !== page.sequence || !canAdmin) return;
+        if (response.status === 403) {
+            showDenied();
+            return;
+        }
+        if (!response.ok) throw authFailure(response);
+        const rows = await response.json();
+        if (sequence !== page.sequence || !canAdmin) return;
+        if (!Array.isArray(rows)) throw new Error('Invalid list response.');
+        if (!rows.length && page.offset > 0) {
+            page.offset = Math.max(0, page.offset - PAGE_SIZE);
+            return loadPage(name);
+        }
+        pageControls(name, response.headers.get('X-Has-More') === 'true', rows.length);
+        if (users) document.getElementById('userCount').textContent = rows.length + ' on this page';
+        if (!rows.length) tableMessage(body, cols, users ? 'No matching users.' : 'No matching audit events.');
+        else if (users) renderUsers(body, rows);
+        else renderAudits(body, rows);
+    } catch (error) {
+        if (sequence !== page.sequence || !canAdmin) return;
+        if (error.status === 429) toast(error.message, false);
+        tableMessage(body, cols, users ? 'User directory unavailable. Try Refresh.' : 'Audit log unavailable. Try Refresh.');
+        pageControls(name, false, 0);
+        if (users) document.getElementById('userCount').textContent = 'Unavailable';
+    }
+}
+
+async function saveRole(button) {
+    const userId = button.dataset.uid;
+    const oldRole = button.dataset.role;
+    const select = button.closest('tr').querySelector('.role-select');
+    if (!canAdmin || saving.has(userId) || !select) return;
+    const newRole = select.value;
+    if (newRole === oldRole) {
+        toast('Role unchanged.');
+        return;
+    }
+    if (!confirm('Change role from ' + ROLE_LABELS[oldRole] + ' to ' + ROLE_LABELS[newRole] + '?')) return;
+
+    saving.add(userId);
+    button.disabled = select.disabled = true;
+    try {
+        const response = await Auth.authedFetch('/api/auth/users/' + encodeURIComponent(userId) + '/role', {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ role: newRole }),
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({role: newRole}),
         });
-
-        if (resp.status === 400) {
-            const err = await resp.json();
-            toast(err.detail || 'Role change rejected.', false);
+        if (response.status === 403) {
+            showDenied();
             return;
         }
-        if (resp.status === 403) { toast('Administrator role required.', false); return; }
-        if (!resp.ok) { toast('Save failed (HTTP ' + resp.status + ').', false); return; }
-
-        const updated = await resp.json();
-        // Update the badge cell immediately
-        const badgeCell = document.getElementById('rolebadge-' + userId);
-        if (badgeCell) badgeCell.innerHTML = roleBadge(updated.role);
-        // Update the select's data-current attribute
-        const sel = document.querySelector(`.role-select[data-uid="${userId}"]`);
-        if (sel) sel.dataset.current = updated.role;
-
-        toast(`Role updated to "${ROLE_LABELS[updated.role] || updated.role}". Audit log recorded.`, true);
-        loadAuditLog();
-    } catch (e) {
-        toast('Network error: ' + e.message, false);
-    }
-}
-
-// ---------- audit log --------------------------------------------------------
-
-async function loadAuditLog() {
-    const tbody = document.getElementById('auditBody');
-    try {
-        // The audit_logs table is queried via a simple admin endpoint
-        // We use GET /api/auth/users (admin-only) as proof, then fetch audit separately.
-        // For now render from the backend audit_logs via a dedicated route if exists,
-        // otherwise show a note that it is stored in the database.
-        const resp = await Auth.authedFetch('/api/auth/audit?event=role_changed&limit=20');
-        if (resp.status === 404) {
-            tbody.innerHTML = `<tr><td colspan="4" class="soft" style="text-align:center;padding:16px;">
-                Audit records stored in audit_logs table (DB-level). Role changes are logged on every PATCH.</td></tr>`;
+        if (!response.ok) {
+            toast(response.status === 400 ? 'Role change rejected. Check the account and administrator requirements.' : authFailure(response).message, false);
             return;
         }
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const logs = await resp.json();
-        if (!logs.length) {
-            tbody.innerHTML = `<tr><td colspan="4" class="soft" style="text-align:center;padding:16px;">No role changes recorded yet.</td></tr>`;
-            return;
-        }
-        tbody.innerHTML = logs.map(l => `<tr>
-            <td style="font-size:0.8rem;">${formatTs(l.timestamp)}</td>
-            <td style="font-size:0.82rem;">${l.actor_email || l.user_id || '--'}</td>
-            <td style="font-size:0.82rem;">${l.event}</td>
-            <td style="font-size:0.82rem;">${l.detail || '--'}</td>
-        </tr>`).join('');
+        toast('Role updated. Audit entry recorded.');
+        await Promise.all([loadPage('users'), loadPage('audit')]);
     } catch {
-        tbody.innerHTML = `<tr><td colspan="4" class="soft" style="text-align:center;padding:16px;">
-            Audit records stored in audit_logs table. Role changes are logged on every PATCH.</td></tr>`;
+        toast('Could not update role. Refresh to verify the current state.', false);
+    } finally {
+        saving.delete(userId);
+        for (const control of document.querySelectorAll('.save-role-btn')) {
+            if (control.dataset.uid !== userId) continue;
+            control.disabled = false;
+            control.closest('tr').querySelector('.role-select').disabled = false;
+        }
     }
 }
 
-// ---------- bootstrap --------------------------------------------------------
+function wirePage(name) {
+    const page = pages[name];
+    document.getElementById(name + 'Filters').addEventListener('submit', event => {
+        event.preventDefault();
+        page.offset = 0;
+        loadPage(name);
+    });
+    document.getElementById(name + 'Prev').addEventListener('click', () => {
+        page.offset -= PAGE_SIZE;
+        loadPage(name);
+    });
+    document.getElementById(name + 'Next').addEventListener('click', () => {
+        page.offset += PAGE_SIZE;
+        loadPage(name);
+    });
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
     try {
         currentUser = await Auth.fetchMe();
     } catch {
-        window.location.href = window.PMS_LOGIN_PATH || '../authentication/login.html';
+        toast('Could not verify your account. Reload to try again.', false);
         return;
     }
-
+    if (!currentUser) {
+        toast('Could not verify your account. Reload to try again.', false);
+        return;
+    }
     buildNav(currentUser.role);
     buildAccountStrip(currentUser);
-
     if (currentUser.role !== 'admin') {
-        document.getElementById('accessDenied').style.display = '';
-        document.getElementById('usersSection').style.display = 'none';
-        // still show the page — backend double-checks anyway
-    } else {
-        await loadUsers();
-        await loadAuditLog();
+        showDenied();
+        return;
     }
-
-    document.getElementById('refreshUsersBtn').addEventListener('click', () => {
-        loadUsers();
-        loadAuditLog();
+    canAdmin = true;
+    document.getElementById('usersSection').style.display = '';
+    const refresh = document.getElementById('refreshUsersBtn');
+    refresh.disabled = false;
+    refresh.addEventListener('click', () => Promise.all([loadPage('users'), loadPage('audit')]));
+    document.getElementById('refreshAuditBtn').addEventListener('click', () => loadPage('audit'));
+    document.getElementById('usersBody').addEventListener('click', event => {
+        const button = event.target.closest('.save-role-btn');
+        if (button) saveRole(button);
     });
-    document.getElementById('refreshAuditBtn').addEventListener('click', loadAuditLog);
+    wirePage('users');
+    wirePage('audit');
+    await Promise.all([loadPage('users'), loadPage('audit')]);
 });

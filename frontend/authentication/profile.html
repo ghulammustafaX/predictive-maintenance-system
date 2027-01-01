@@ -47,7 +47,7 @@
         .profile-actions .account-signout-btn { flex: 1 1 auto; }
     </style>
 </head>
-<body class="auth-page-body">
+<body class="auth-page-body" data-auth-page="profile">
     <div class="auth-shell" style="max-width: 480px;">
         <div class="auth-card">
             <h2>Profile settings</h2>
@@ -57,70 +57,34 @@
                 <p class="subtitle">Loading your profile…</p>
             </div>
 
+            <div class="banner error" id="errorBanner" role="alert"></div>
+            <div class="banner success" id="successBanner" role="status"></div>
+            <form id="setPasswordForm" hidden>
+                <div class="field"><label for="newPassword">Initial local password</label>
+                    <input id="newPassword" type="password" autocomplete="new-password" aria-describedby="passwordRules" required></div>
+                <div class="field"><label for="confirmPassword">Confirm new password</label>
+                    <input id="confirmPassword" type="password" autocomplete="new-password" required></div>
+                <p class="password-rules" id="passwordRules">Use 8 or more characters, up to 72 UTF-8 bytes, with upper and lowercase letters, a number, and a symbol.</p>
+                <button type="submit" class="cta">Set local password</button>
+            </form>
+            <section id="googleLinkForm" hidden aria-label="Link Google">
+                <div class="field"><label for="linkPassword">Current password to link Google</label>
+                    <input id="linkPassword" type="password" autocomplete="current-password"></div>
+                <div id="googleLinkButton"></div>
+                <p id="googleStatus" role="status"></p>
+            </section>
             <div class="profile-actions">
-                <a class="cta" href="change-password.html">Change password</a>
+                <a class="cta" id="changePasswordLink" href="change-password.html" hidden>Change password</a>
                 <button class="account-signout-btn" id="signOutButton" type="button" style="padding: 13px 20px;">Sign out</button>
             </div>
 
             <p class="auth-links">
-                <a href="../dashboard/index.html">Back to dashboard</a>
+                <a href="login.html" id="profileSignIn" hidden>Sign in</a><a href="../dashboard/index.html" id="profileDashboardLink">Back to dashboard</a>
             </p>
         </div>
     </div>
 
-    <script>
-        window.PMS_LOGIN_PATH = 'login.html';
-    </script>
     <script src="auth-shared.js"></script>
-    <script>
-        Auth.requireAuth();
-
-        async function loadProfile() {
-            const user = await Auth.fetchMe();
-            const content = document.getElementById('profileContent');
-            if (!user) {
-                content.innerHTML = '<p class="subtitle">Could not load your profile.</p>';
-                return;
-            }
-
-            const verifiedBadge = user.is_verified
-                ? '<span class="badge verified">Verified</span>'
-                : '<span class="badge unverified">Not verified</span>';
-
-            const joined = new Date(user.created_at);
-            const joinedLabel = Number.isNaN(joined.getTime())
-                ? '--'
-                : joined.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-
-            content.innerHTML = `
-                <div class="profile-row">
-                    <span class="label">Full name</span>
-                    <span class="value">${user.full_name}</span>
-                </div>
-                <div class="profile-row">
-                    <span class="label">Email</span>
-                    <span class="value">${user.email}</span>
-                </div>
-                <div class="profile-row">
-                    <span class="label">Role</span>
-                    <span class="value" style="text-transform: capitalize;">${user.role.replace('_', ' ')}</span>
-                </div>
-                <div class="profile-row">
-                    <span class="label">Email status</span>
-                    <span class="value">${verifiedBadge}</span>
-                </div>
-                <div class="profile-row">
-                    <span class="label">Member since</span>
-                    <span class="value">${joinedLabel}</span>
-                </div>
-            `;
-        }
-
-        document.getElementById('signOutButton').addEventListener('click', () => {
-            Auth.logout();
-        });
-
-        loadProfile();
-    </script>
+    <script src="auth-forms.js"></script>
 </body>
 </html>

@@ -12,7 +12,12 @@
   // No manual switching needed - handled by media attribute in HTML
 })();
 
-const API_BASE = window.PMS_API_BASE || 'http://127.0.0.1:8000';
+const developmentHost = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname) ||
+  window.location.protocol === 'file:';
+const loopbackApi = 'http://127.0.0.1:8000';
+const configuredApi = window.PMS_API_BASE;
+const API_BASE = (configuredApi && (configuredApi !== loopbackApi || developmentHost)
+  ? configuredApi : developmentHost ? loopbackApi : window.location.origin || '').replace(/\/$/, '');
 
 // These two pages live in DIFFERENT folders (frontend/authentication/
 // vs frontend/dashboard/), so the relative path between them depends on
@@ -27,93 +32,214 @@ const DASHBOARD_PATH = window.PMS_DASHBOARD_PATH || '../dashboard/index.html';
 const CHANGE_PASSWORD_PATH = window.PMS_CHANGE_PASSWORD_PATH || 'change-password.html';
 const PROFILE_PATH = window.PMS_PROFILE_PATH || 'profile.html';
 
+function escapeAuthHtml(value) {
+  const characters = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+  return String(value ?? '').replace(/[&<>"']/g, character => characters[character]);
+}
+
+class AuthError extends Error {
+  constructor(message, status = 0, reason = '') {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+function authFailure(response, body) {
+  const status = response.status;
+  if (status === 429) {
+    const seconds = Number(response.headers?.get('Retry-After'));
+    const wait = Number.isSafeInteger(seconds) && seconds > 0 ? ' Try again in ' + seconds + ' seconds.' : ' Try again later.';
+    return new AuthError('Too many requests.' + wait, status);
+  }
+  const verified = status === 403 &&
+    body?.detail === 'Please verify your email address before logging in. Check your inbox for the verification link.';
+  const messages = {
+    400: 'Check the information and try again.',
+    401: 'Your credentials or session could not be verified.',
+    403: 'You do not have permission for this action.',
+    409: 'This request conflicts with an existing account.',
+    422: 'Check the highlighted fields and try again.',
+  };
+  return new AuthError(messages[status] || 'The authentication service is temporarily unavailable.',
+    status, verified ? 'verification_required' : '');
+}
+
+async function authTimed(work, parentSignal, timeout = 15000) {
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  const abort = () => controller?.abort();
+  if (parentSignal?.aborted) abort();
+  parentSignal?.addEventListener('abort', abort, {once: true});
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = globalThis.setTimeout?.(() => {
+        reject(new AuthError('The request timed out. Try again.'));
+        abort();
+      }, timeout);
+    });
+    return await Promise.race([work(controller?.signal || parentSignal), deadline]);
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+    if (error?.name === 'AbortError') throw error;
+    throw new AuthError('Could not reach the authentication service. Try again.');
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', abort);
+  }
+}
+
+function authFetch(path, options = {}, read = response => response) {
+  if (!/^\/api\/(?!\/)/.test(path) || path.includes('\\')) {
+    throw new AuthError('Invalid API request.');
+  }
+  return authTimed(async signal => {
+    const response = await fetch(API_BASE + path, {...options, signal, redirect: 'error'});
+    return read(response);
+  }, options.signal);
+}
+
+async function authData(response) {
+  let body;
+  try { body = await response.json(); }
+  catch {
+    if (!response.ok) throw authFailure(response);
+    throw new AuthError('The server returned an invalid response.');
+  }
+  if (!response.ok) throw authFailure(response, body);
+  if (!body || Array.isArray(body) || typeof body !== 'object') {
+    throw new AuthError('The server returned an invalid response.');
+  }
+  return body;
+}
+
+function isTokenPair(data) {
+  return typeof data.access_token === 'string' && Boolean(data.access_token) &&
+    typeof data.refresh_token === 'string' && Boolean(data.refresh_token);
+}
+
 const Auth = {
   refreshPromise: null,
 
-  saveTokens(accessToken, refreshToken) {
-    localStorage.setItem('pms_access_token', accessToken);
-    localStorage.setItem('pms_refresh_token', refreshToken);
+  readTokens() {
+    try {
+      return JSON.parse(localStorage.getItem('pms_session')) || {};
+    } catch {
+      return {};
+    }
   },
 
-  getAccessToken() {
-    return localStorage.getItem('pms_access_token');
-  },
-
-  getRefreshToken() {
-    return localStorage.getItem('pms_refresh_token');
-  },
-
-  clearTokens() {
+  saveTokens(accessToken, refreshToken, generation = undefined) {
+    // A login is a new browser session; rotation preserves the local generation.
+    generation ??= globalThis.crypto?.randomUUID?.() || String(Date.now()) + ':' + Math.random();
+    localStorage.setItem('pms_session', JSON.stringify({accessToken, refreshToken, generation}));
     localStorage.removeItem('pms_access_token');
     localStorage.removeItem('pms_refresh_token');
   },
 
-  isLoggedIn() {
-    return !!this.getAccessToken();
+  getAccessToken() {
+    return this.readTokens().accessToken || localStorage.getItem('pms_access_token');
   },
 
-  /** Redirect to login if there's no token at all. Pages that need to
-   * be protected (the main dashboard, change-password) call this
-   * immediately on load. Does NOT validate the token server-side —
-   * that happens naturally on the first authenticated fetch, which
-   * will redirect via handleUnauthorized() below if the token's
-   * actually expired/revoked. */
+  getRefreshToken() {
+    return this.readTokens().refreshToken || localStorage.getItem('pms_refresh_token');
+  },
+
+  clearTokens() {
+    localStorage.removeItem('pms_session');
+    localStorage.removeItem('pms_access_token');
+    localStorage.removeItem('pms_refresh_token');
+  },
+
+  withSessionLock(work) {
+    return navigator.locks ? navigator.locks.request('pms-auth-session', work) : work();
+  },
+
+  isLoggedIn() {
+    return Boolean(this.getAccessToken());
+  },
+
+  navigate(path) {
+    const destination = new URL(path, window.location.href);
+    if (destination.origin !== window.location.origin) throw new AuthError('Invalid navigation target.');
+    window.location.replace(destination.href);
+  },
+
   requireAuth() {
     if (!this.isLoggedIn()) {
-      window.location.href = LOGIN_PATH;
+      this.navigate(LOGIN_PATH);
+      return false;
     }
+    return true;
   },
 
-  /** Wraps fetch with the Authorization header, and auto-retries once
-   * via refresh token on a 401 before giving up and bouncing to login.
-   * This is what makes "Token Refresh & Expiry" actually transparent
-   * to the rest of the dashboard instead of every page reinventing it. */
+  async api(path, {json, authenticated = false} = {}) {
+    const options = json === undefined ? {} : {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(json),
+    };
+    if (authenticated) {
+      const generation = this.readTokens().generation;
+      const response = await this.authedFetch(path, options);
+      const data = await authTimed(() => authData(response));
+      if (this.readTokens().generation !== generation) throw new AuthError('Your session changed. Reload and try again.');
+      return data;
+    }
+    return authFetch(path, options, authData);
+  },
+
   async authedFetch(path, options = {}) {
-    const doFetch = (token) => fetch(`${API_BASE}${path}`, {
+    const generation = this.readTokens().generation;
+    const current = () => this.readTokens().generation === generation;
+    const doFetch = token => authFetch(path, {
       ...options,
-      headers: {
-        ...(options.headers || {}),
-        Authorization: `Bearer ${token}`,
-      },
+      headers: {...(options.headers || {}), Authorization: 'Bearer ' + token},
     });
 
-    let response = await doFetch(this.getAccessToken());
-
-    if (response.status === 401 && this.getRefreshToken()) {
-      const refreshed = await this.tryRefresh();
-      if (refreshed) {
-        response = await doFetch(this.getAccessToken());
-      }
+    let attempted = this.getAccessToken();
+    let response = await doFetch(attempted);
+    if (!current()) throw new AuthError('Your session changed. Reload and try again.');
+    if (response.status === 401 && this.getRefreshToken() && await this.tryRefresh(attempted)) {
+      if (!current()) throw new AuthError('Your session changed. Reload and try again.');
+      attempted = this.getAccessToken();
+      response = await doFetch(attempted);
     }
-
+    if (!current()) throw new AuthError('Your session changed. Reload and try again.');
     if (response.status === 401) {
-      this.clearTokens();
-      window.location.href = LOGIN_PATH;
-      throw new Error('Session expired');
+      if (this.getAccessToken() === attempted) {
+        this.clearTokens();
+        this.navigate(LOGIN_PATH);
+      }
+      throw new AuthError('Session expired', 401);
     }
-
     return response;
   },
 
-  async tryRefresh() {
+  async tryRefresh(failedAccess = this.getAccessToken()) {
+    const generation = this.readTokens().generation;
     if (this.refreshPromise) return this.refreshPromise;
 
-    this.refreshPromise = (async () => {
-    try {
-      const response = await fetch(`${API_BASE}/api/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: this.getRefreshToken() }),
-      });
-      if (!response.ok) return false;
-      const data = await response.json();
-      this.saveTokens(data.access_token, data.refresh_token);
-      return true;
-    } catch {
-      return false;
-    }
-    })();
+    this.refreshPromise = this.withSessionLock(async () => {
+      const current = () => this.readTokens().generation === generation;
+      const activeAccess = this.getAccessToken();
+      const refreshToken = this.getRefreshToken();
+      if (!refreshToken || !current()) return false;
+      if (activeAccess !== failedAccess) return Boolean(activeAccess);
 
+      let data;
+      try { data = await this.api('/api/auth/refresh', {json: {refresh_token: refreshToken}}); }
+      catch (error) {
+        if (error.status === 401) return false;
+        if (error.status === 429) {
+          throw new AuthError('Session refresh is temporarily unavailable. ' + error.message, 429);
+        }
+        throw error;
+      }
+      if (!isTokenPair(data)) throw new AuthError('Invalid session refresh response.');
+      if (!current()) return false;
+      if (this.getRefreshToken() !== refreshToken) return Boolean(this.getAccessToken());
+      this.saveTokens(data.access_token, data.refresh_token, generation);
+      return true;
+    });
     try {
       return await this.refreshPromise;
     } finally {
@@ -122,19 +248,34 @@ const Auth = {
   },
 
   async fetchMe() {
-    const response = await this.authedFetch('/api/auth/me');
-    if (!response.ok) return null;
-    return response.json();
+    const user = await this.api('/api/auth/me', {authenticated: true});
+    if (typeof user.id !== 'string' || typeof user.full_name !== 'string' || typeof user.email !== 'string' ||
+        !['admin', 'maintenance_engineer', 'floor_operator', 'viewer'].includes(user.role)) {
+      throw new AuthError('The server returned an invalid account response.');
+    }
+    return user;
   },
 
   async logout() {
+    const generation = this.readTokens().generation;
+    const current = () => this.readTokens().generation === generation;
+    const submit = () => current() && authFetch('/api/auth/logout', {
+      method: 'POST', headers: {Authorization: 'Bearer ' + this.getAccessToken()},
+    });
     try {
-      await this.authedFetch('/api/auth/logout', { method: 'POST' });
+      if (this.refreshPromise) await this.refreshPromise;
+      const response = await this.withSessionLock(submit);
+      if (response?.status === 401 && current() && this.getRefreshToken() && await this.tryRefresh()) {
+        await this.withSessionLock(submit);
+      }
     } catch {
-      // Already-expired tokens, network errors etc. — clear locally regardless.
+      // Browser sign-out remains available if the API is unreachable.
+    } finally {
+      if (current()) {
+        this.clearTokens();
+        this.navigate(LOGIN_PATH);
+      }
     }
-    this.clearTokens();
-    window.location.href = LOGIN_PATH;
   },
 };
 
@@ -158,13 +299,13 @@ async function renderAccountStrip(elementId = 'pms-account-strip') {
 
   el.innerHTML = `
     <div class="account-menu">
-      <div class="account-avatar" aria-hidden="true">${initials}</div>
+      <div class="account-avatar" aria-hidden="true">${escapeAuthHtml(initials)}</div>
       <span class="account-chip">
-        <strong>${user.full_name}</strong>
-        <small>${user.role.replace('_', ' ')}</small>
+        <strong>${escapeAuthHtml(user.full_name)}</strong>
+        <small>${escapeAuthHtml(user.role.replaceAll("_", " "))}</small>
       </span>
-      <a class="account-link" href="${PROFILE_PATH}">Profile</a>
-      <a class="account-link" href="${CHANGE_PASSWORD_PATH}">Change password</a>
+      <a class="account-link" href="${escapeAuthHtml(PROFILE_PATH)}">Profile</a>
+      <a class="account-link" href="${escapeAuthHtml(CHANGE_PASSWORD_PATH)}">Change password</a>
       <button class="account-signout-btn" id="pms-logout-btn" type="button">Sign out</button>
     </div>
   `;
@@ -206,6 +347,7 @@ function setupFormPolish() {
       toggleBtn.addEventListener('click', () => {
         const isPassword = input.type === 'password';
         input.type = isPassword ? 'text' : 'password';
+        toggleBtn.setAttribute('aria-pressed', String(isPassword));
         const slash = toggleBtn.querySelector('.eye-slash');
         slash.style.display = isPassword ? 'block' : 'none';
       });

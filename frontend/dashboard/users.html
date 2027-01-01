@@ -40,7 +40,7 @@
                 <p>Assign roles and manage accounts. Administrator access required.</p>
             </div>
             <div class="header-actions">
-                <button class="btn-refresh" id="refreshUsersBtn">
+                <button class="btn-refresh" id="refreshUsersBtn" disabled>
                     <svg viewBox="0 0 24 24" style="width:16px;height:16px;" aria-hidden="true">
                         <path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"
                               fill="none" stroke="currentColor" stroke-width="2"/>
@@ -76,6 +76,14 @@
                         <span class="status-chip" id="userCount">Loading…</span>
                     </div>
 
+                    <form id="usersFilters" class="fleet-context" role="search" aria-label="Filter users">
+                        <label>Search <input id="userSearch" type="search" maxlength="120" placeholder="Name or email"></label>
+                        <label>Role <select id="userRoleFilter"><option value="">All roles</option><option value="admin">Admin</option><option value="maintenance_engineer">Maintenance Engineer</option><option value="floor_operator">Floor Operator</option><option value="viewer">Viewer</option></select></label>
+                        <label>Account <select id="userActiveFilter"><option value="">Any status</option><option value="true">Active</option><option value="false">Disabled</option></select></label>
+                        <label>Verification <select id="userVerifiedFilter"><option value="">Any verification</option><option value="true">Verified</option><option value="false">Unverified</option></select></label>
+                        <label>Provider <select id="userProviderFilter"><option value="">Any provider</option><option value="local">Local</option><option value="google">Google</option><option value="both">Both</option></select></label>
+                        <button type="submit" class="btn-refresh">Filter users</button>
+                    </form>
                     <div class="table-scroll">
                         <table id="usersTable">
                             <thead>
@@ -95,32 +103,47 @@
                             </tbody>
                         </table>
                     </div>
+                    <nav aria-label="users pages" style="display:flex;gap:8px;align-items:center;margin-top:12px;">
+                        <button type="button" class="btn-refresh" id="usersPrev" disabled>Prev</button>
+                        <span id="usersPage" class="soft" aria-live="polite"></span>
+                        <button type="button" class="btn-refresh" id="usersNext" disabled>Next</button>
+                    </nav>
                 </article>
 
                 <!-- Audit log for role changes -->
                 <article class="panel" style="grid-column:1/-1;">
                     <div class="panel-head">
                         <div>
-                            <h3>Role Change Audit Log</h3>
-                            <p>Recent role assignments from the audit_logs table.</p>
+                            <h3>Authentication and Administration Audit</h3>
+                            <p>Authentication events and administrator changes.</p>
                         </div>
                         <button class="btn-refresh" id="refreshAuditBtn" style="font-size:0.8rem;padding:4px 10px;">Refresh</button>
                     </div>
+                    <form id="auditFilters" class="fleet-context" role="search" aria-label="Filter audit events">
+                        <label>Event <select id="auditEventFilter"><option value="">All events</option><option value="role_changed">Role change</option><option value="login_success">Login success</option><option value="login_failed">Login failure</option><option value="google_login_failed">Google login failure</option><option value="google_login">Google login</option><option value="google_register">Google registration</option><option value="register">Registration</option><option value="google_account_linked">Google link</option><option value="email_verified">Email verified</option><option value="verification_resent">Verification resend</option><option value="forgot_password_requested">Password reset requested</option><option value="set_password">Initial password</option><option value="change_password">Password change</option><option value="password_reset">Password reset</option><option value="logout">Logout</option><option value="refresh_replay">Refresh replay</option></select></label>
+                        <label>Actor ID <input id="auditActorFilter" type="search" maxlength="128"></label>
+                        <button type="submit" class="btn-refresh">Filter audit</button>
+                    </form>
                     <div class="table-scroll">
                         <table id="auditTable">
                             <thead>
                                 <tr>
                                     <th>Timestamp</th>
-                                    <th>Actor (Admin)</th>
-                                    <th>Event</th>
+                                    <th>Actor</th>
+                                    <th>Target</th><th>Event</th>
                                     <th>Detail</th>
                                 </tr>
                             </thead>
                             <tbody id="auditBody">
-                                <tr><td colspan="4" class="soft" style="text-align:center;padding:16px;">Loading…</td></tr>
+                                <tr><td colspan="5" class="soft" style="text-align:center;padding:16px;">Loading…</td></tr>
                             </tbody>
                         </table>
                     </div>
+                    <nav aria-label="audit pages" style="display:flex;gap:8px;align-items:center;margin-top:12px;">
+                        <button type="button" class="btn-refresh" id="auditPrev" disabled>Prev</button>
+                        <span id="auditPage" class="soft" aria-live="polite"></span>
+                        <button type="button" class="btn-refresh" id="auditNext" disabled>Next</button>
+                    </nav>
                 </article>
             </section>
 
