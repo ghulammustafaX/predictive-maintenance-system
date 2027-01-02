@@ -53,15 +53,41 @@ LIVE = {("GET", "/api/dashboard/live")}
 PROTECTED = AUTHENTICATED | ALL_ROLES | ADMINS | WRITERS | LIVE
 
 
-def test_production_routes_match_declared_auth_inventory():
-    schema = main.app.openapi()["paths"]
+WORK_ORDERS = {
+    ("POST", "/api/work-orders"), ("GET", "/api/work-orders"),
+    ("GET", "/api/work-orders/workload"),
+    ("GET", "/api/work-orders/{work_order_id}/history"),
+    ("GET", "/api/work-orders/{work_order_id}"),
+    ("PATCH", "/api/work-orders/{work_order_id}"),
+}
+REPORTS = {("GET", "/api/reports/" + name) for name in (
+    "summary", "rul-trends", "anomalies", "maintenance", "model-performance",
+    "{report_type}/export.{file_format}",
+)}
+
+
+def check_inventory(application, extra):
+    schema = application.openapi()["paths"]
     routes = {(method.upper(), path) for path, operations in schema.items() for method in operations}
-    assert routes == PUBLIC | INFRASTRUCTURE | PROTECTED
-    assert len(routes) == sum(map(len, (PUBLIC, INFRASTRUCTURE, AUTHENTICATED, ALL_ROLES, ADMINS, WRITERS, LIVE)))
-    assert {route.path for route in main.app.routes if getattr(route, "path", "") in FRAMEWORK} == FRAMEWORK
+    protected = PROTECTED | extra
+    assert routes == PUBLIC | INFRASTRUCTURE | protected
+    groups = (PUBLIC, INFRASTRUCTURE, AUTHENTICATED, ALL_ROLES, ADMINS, WRITERS, LIVE, extra)
+    assert len(routes) == sum(map(len, groups))
+    assert {route.path for route in application.routes if getattr(route, "path", "") in FRAMEWORK} == FRAMEWORK
     for method, path in routes:
-        has_bearer = bool(schema[path][method.lower()].get("security"))
-        assert has_bearer == ((method, path) in PROTECTED), (method, path)
+        expected = [{"OAuth2PasswordBearer": []}] if (method, path) in protected else []
+        assert schema[path][method.lower()].get("security", []) == expected, (method, path)
+
+
+def test_production_routes_match_declared_auth_inventory():
+    # Entry points extend the same FastAPI instance during collection.
+    import sys
+    extra = set()
+    if getattr(sys.modules.get("maintenance"), "app", None) is main.app:
+        extra |= WORK_ORDERS
+    if getattr(sys.modules.get("reporting"), "app", None) is main.app:
+        extra |= REPORTS
+    check_inventory(main.app, extra)
 
 
 @pytest.fixture
@@ -189,3 +215,22 @@ def test_public_registration_ignores_privileged_role_and_state(actual_app):
     assert created.status_code == 201
     assert created.json()["role"] == "viewer"
     assert created.json()["auth_provider"] == "local" and not created.json()["is_verified"]
+
+def test_influx_readers_copy_rows_and_normalize_utc():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    stamp = datetime(2026, 1, 1, 5, tzinfo=timezone(timedelta(hours=5)))
+    values = {'value': 12}
+    records = [SimpleNamespace(values=values, get_time=lambda: stamp),
+               SimpleNamespace(values={}, get_time=lambda: None)]
+    api = MagicMock()
+    api.query.return_value = [SimpleNamespace(records=records)]
+    for reader in (fleet, rul):
+        assert reader._rows(api, 'query') == [
+            {'value': 12, 'timestamp': '2026-01-01T00:00:00+00:00'},
+            {'timestamp': None},
+        ]
+        assert reader._flux_time(stamp) == '2026-01-01T00:00:00Z'
+        assert reader._flux_time(datetime(2026, 1, 1)) == '2026-01-01T00:00:00Z'
+    assert values == {'value': 12}

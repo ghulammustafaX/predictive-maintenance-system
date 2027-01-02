@@ -114,3 +114,60 @@ def test_selected_run_chain(service, client, monkeypatch):
     assert read("work-orders/"+current["id"]+"/history")["history"][0]["actor_id"] == "admin"
     for name in ("anomalies", "alerts", "work-orders"):
         assert read(name, **{**source, "run_id":"other"})["total"] == 0
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_overlapping_reads_share_only_the_same_run(monkeypatch, failure):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    started, waiting, release = Event(), Event(), Event()
+
+    class ObservedFuture(twin.Future):
+        def result(self, timeout=None):
+            waiting.set()
+            return super().result(timeout=5)
+
+    def check(token, db):
+        if token == "expired":
+            raise twin.HTTPException(401)
+        return SimpleNamespace(role=UserRole.VIEWER)
+
+    def read(engine, run_id, **kwargs):
+        if run_id == "run-a" and engine == "FD001-001":
+            started.set()
+            assert release.wait(5)
+            if failure:
+                raise RuntimeError("storage unavailable")
+        return engine, run_id
+
+    monkeypatch.setattr(twin, "SessionLocal", MagicMock())
+    monkeypatch.setattr(twin, "Future", ObservedFuture)
+    monkeypatch.setattr(twin, "get_current_user", MagicMock(side_effect=check))
+    monkeypatch.setattr(twin.fleet, "engine_telemetry", MagicMock(side_effect=read))
+    key = ("FD001-001", "run-a")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(twin._read, "viewer1", *key)
+        try:
+            assert started.wait(5)
+            second = pool.submit(twin._read, "viewer2", *key)
+            assert waiting.wait(5)
+            assert twin.fleet.engine_telemetry.call_count == 1
+            with pytest.raises(twin.HTTPException):
+                twin._read("expired", *key)
+            assert twin.get_current_user.call_count == 3
+            for other in (("FD001-002", "run-a"), ("FD001-001", "run-b")):
+                assert twin._read("viewer3", *other) == other
+        finally:
+            release.set()
+        for task in (first, second):
+            if failure:
+                with pytest.raises(RuntimeError, match="storage unavailable"):
+                    task.result(timeout=5)
+            else:
+                assert task.result(timeout=5) == key
+    assert not twin._inflight
+    twin.fleet.engine_telemetry.side_effect = None
+    twin._read("viewer1", *key)
+    assert twin.fleet.engine_telemetry.call_count == 4

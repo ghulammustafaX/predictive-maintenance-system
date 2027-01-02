@@ -1,6 +1,8 @@
 """Add a selected-run stream to the existing application without changing its HTTP routes."""
 import asyncio
 import re
+from concurrent.futures import Future
+from threading import Lock
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
@@ -14,15 +16,41 @@ from app.rbac import get_current_user
 from app.routers import fleet
 
 
+# Overlapping reads only. Never retain credentials or cache a completed frame.
+_inflight = {}
+_guard = Lock()
+
+
 def _read(token, engine, run):
     with SessionLocal() as db:
         user = get_current_user(token, db)
         if user.role not in (UserRole.ADMIN, UserRole.MAINTENANCE_ENGINEER,
                              UserRole.FLOOR_OPERATOR, UserRole.VIEWER):
             raise HTTPException(403)
-    end = datetime.now(timezone.utc)
-    return fleet.engine_telemetry(engine, channels=None, start=end - timedelta(seconds=30),
-                                  end=end, points=60, run_id=run, user=user)
+    # All allowed roles see the same telemetry. Revisit the key if visibility
+    # ever becomes tenant- or account-specific. Each viewer authenticates above.
+    key = (engine, run)
+    with _guard:
+        frame = _inflight.get(key)
+        leader = frame is None
+        if leader:
+            frame = _inflight[key] = Future()
+    if not leader:
+        return frame.result()
+
+    try:
+        end = datetime.now(timezone.utc)
+        data = fleet.engine_telemetry(engine, channels=None, start=end - timedelta(seconds=30),
+                                      end=end, points=60, run_id=run, user=user)
+    except BaseException as exc:
+        frame.set_exception(exc)
+        raise
+    else:
+        frame.set_result(data)
+        return data
+    finally:
+        with _guard:
+            del _inflight[key]
 
 
 @app.websocket("/api/engines/{engine_id}/stream")

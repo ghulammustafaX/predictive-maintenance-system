@@ -52,7 +52,7 @@ app.add_middleware(
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
-    expose_headers=["X-Has-More", "Retry-After"],
+    expose_headers=["X-Has-More", "Retry-After", "X-Report-Source-Limit"],
     allow_headers=["*"],
 )
 

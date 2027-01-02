@@ -5,6 +5,10 @@
  * so the dashboard itself becomes "Role-Aware" / protected.
  */
 (function() {
+  // Legacy split tokens have no generation to protect against stale refreshes.
+  // Retire them without disturbing current sessions shared between tabs.
+  localStorage.removeItem('pms_access_token');
+  localStorage.removeItem('pms_refresh_token');
   const savedTheme = localStorage.getItem('pms_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   document.documentElement.setAttribute('data-theme', savedTheme);
   
@@ -138,11 +142,11 @@ const Auth = {
   },
 
   getAccessToken() {
-    return this.readTokens().accessToken || localStorage.getItem('pms_access_token');
+    return this.readTokens().accessToken || null;
   },
 
   getRefreshToken() {
-    return this.readTokens().refreshToken || localStorage.getItem('pms_refresh_token');
+    return this.readTokens().refreshToken || null;
   },
 
   clearTokens() {

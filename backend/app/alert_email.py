@@ -6,6 +6,7 @@ import ssl
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from html import escape
 from queue import Empty, Full, Queue
@@ -177,6 +178,24 @@ def pending(sessions, after="", limit=32):
         return db.execute(query).all()
 
 
+def unresolved_claims(sessions, after="", limit=32):
+    """Read-only review queue. An old claim may still be in flight, never resend it."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Invalid review page size")
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=15)
+    outcome = aliased(AlertAudit)
+    query = select(AlertAudit.id, AlertAudit.alert_id, AlertAudit.timestamp).where(
+        AlertAudit.action == "email_claimed", AlertAudit.id > after,
+        AlertAudit.timestamp <= cutoff,
+        ~select(outcome.id).where(
+            outcome.alert_id == AlertAudit.alert_id,
+            outcome.action.in_(("email_result", "email_unconfigured", "email_no_recipients")),
+        ).exists(),
+    ).order_by(AlertAudit.id).limit(limit)
+    with sessions() as db:
+        return db.execute(query).all()
+
+
 @contextmanager
 def notifications(sessions, *, capacity=512, recovery_seconds=30):
     """Attach only to the API session factory. Queue IDs after the outer commit."""
@@ -216,8 +235,17 @@ def notifications(sessions, *, capacity=512, recovery_seconds=30):
 
     def worker():
         cursor = ""
-        next_scan = 0
+        next_scan = next_review = 0
         while not stopping.is_set() or not queue.empty():
+            if not stopping.is_set() and time.monotonic() >= next_review:
+                try:
+                    if unresolved_claims(sessions, limit=1):
+                        log.warning("Alert email claims older than 15 minutes lack outcomes. "
+                                    "Run python -m app.alert_email to review before any resend.")
+                except Exception as exc:
+                    _count("worker_errors")
+                    log.error("Alert mail review failed (%s)", type(exc).__name__)
+                next_review = time.monotonic() + 900
             if not stopping.is_set() and time.monotonic() >= next_scan:
                 try:
                     batch = pending(sessions, cursor)
@@ -253,3 +281,12 @@ def notifications(sessions, *, capacity=512, recovery_seconds=30):
             event.remove(sessions, name, callback)
         stopping.set()
         thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    from app.database import SessionLocal
+
+    cursor = ""
+    while batch := unresolved_claims(SessionLocal, cursor):
+        for cursor, alert_id, timestamp in batch:
+            print(f"{timestamp.isoformat()}Z  alert={alert_id}  delivery unconfirmed")

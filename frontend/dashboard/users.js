@@ -43,9 +43,11 @@ function statusDot(active, verified) {
 
 
 function formatTs(iso) {
-    if (!iso) return '--';
-    try { return new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(iso) ? iso : iso + 'Z').toLocaleString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' }); }
-    catch { return iso; }
+    if (typeof iso !== 'string' || !iso.trim()) return '--';
+    const value = iso.trim();
+    const date = new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + 'Z');
+    if (!Number.isFinite(date.getTime())) return '--';
+    return date.toLocaleString('en-GB', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
 }
 
 function toast(msg, ok = true) {

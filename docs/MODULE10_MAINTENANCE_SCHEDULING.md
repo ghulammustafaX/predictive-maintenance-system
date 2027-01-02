@@ -6,8 +6,9 @@ The calendar uses the existing order records. No additional notification or sche
 
 ## Creating an order
 
-The backend image loads maintenance:app, which adds the router to the existing
-FastAPI app before startup. Use that same ASGI target for standalone deployment.
+The standalone backend image starts `digital_twin:app`, which includes
+`maintenance:app` and the dashboard stream. Compose starts `reporting:app`
+to include those routes and the reporting API.
 The legacy main:app target alone omits these routes. Existing bearer authentication
 applies throughout.
 

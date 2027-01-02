@@ -103,8 +103,16 @@ def test_prediction_bounds(client, monkeypatch):
     for part in ('r.dataset_id == "FD001"', 'r.unit_id == "001"', 'r.run_id == "a"',
                  '2025-01-01T00:00:00Z', 'group()', 'limit(n: 5001)'):
         assert part in query
+    api.rul._rows.return_value = [{}] * 5000
+    assert client.get(BASE+"rul-trends", params={"limit": 1}).status_code == 200
     api.rul._rows.return_value = [{}] * 5001
-    assert client.get(BASE+"rul-trends").status_code == 422
+    for suffix in ("", "/export.csv", "/export.pdf"):
+        response = client.get(BASE+"rul-trends"+suffix, params={"limit": 1},
+                              headers={"Origin": "https://example.test"})
+        assert response.status_code == 422
+        assert response.headers["X-Report-Source-Limit"] == "5000"
+        assert "X-Report-Source-Limit" in response.headers["access-control-expose-headers"]
+        assert "Page size does not change" in response.json()["detail"]
     monkeypatch.setattr(api, "CAP", 0)
     assert client.get(BASE+"anomalies", params=DATES).status_code == 422
 
@@ -193,3 +201,15 @@ def test_fractional_anomaly_boundaries(client, service):
     before = client.get(BASE+"anomalies", params=DATES | dict(end=half)).json()
     after = client.get(BASE+"anomalies", params=DATES | dict(start=half)).json()
     assert not before["available"] and after["total"] == 1
+
+
+def test_full_application_auth_inventory_and_anonymous_requests():
+    from module08_rbac_checks import REPORTS, WORK_ORDERS, check_inventory
+
+    check_inventory(app, WORK_ORDERS | REPORTS)
+    anonymous = TestClient(app)
+    for method, template in sorted(WORK_ORDERS | REPORTS):
+        path = template.format(work_order_id="missing", report_type="summary", file_format="csv")
+        response = anonymous.request(method, path, params=DATES)
+        assert response.status_code == 401, (method, template)
+        assert response.headers["WWW-Authenticate"] == "Bearer"

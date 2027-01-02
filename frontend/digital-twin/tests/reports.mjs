@@ -29,6 +29,7 @@ function mount(role) {
     assert.ok(u.pathname.startsWith('/api/reports/'));
     assert.equal(options.cache,'no-store');
     requests.push(u);
+    if (ui.status === 422) return new Response('private detail',{status:422,headers:{'X-Report-Source-Limit':'5000'}});
     if (ui.status !== 200) return new Response('private detail',{status:ui.status});
     if (ui.invalid) return new Response('<html>invalid</html>');
     const [, , ,type,exportName] = u.pathname.split('/');
@@ -92,6 +93,22 @@ await ui.done('Download failed');
 assert.ok(ui.text().includes('sensor_2'));
 assert.equal(ui.files.length,2);
 ui.invalid=false;
+ui.status=422;
+for (const [half,start,end] of [['first','2025-01-01T00:00','2025-01-01T12:00'],
+                                ['second','2025-01-01T12:00','2025-01-02T00:00']]) {
+  ui.change('start','2025-01-01T00:00'); ui.change('end','2025-01-02T00:00');
+  await pause();
+  ui.button('Generate').click();
+  await ui.done('5000 source records');
+  assert.ok(!ui.text().includes('private detail'));
+  assert.ok(ui.text().includes('sensor_2'));
+  const before=ui.requests.length;
+  ui.button('Use '+half+' half').click();
+  await pause();
+  assert.equal(ui.d.querySelector('[name=start]').value,start);
+  assert.equal(ui.d.querySelector('[name=end]').value,end);
+  assert.equal(ui.requests.length,before);
+}
 ui.status=503;
 ui.button('Generate').click();
 await ui.done('Report unavailable');

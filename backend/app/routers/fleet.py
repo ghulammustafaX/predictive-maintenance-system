@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from influxdb_client import InfluxDBClient
 
+from app.influx_rows import _flux_time, _rows, _utc
 from app.models import User, UserRole
 from app.rbac import require_role
 
@@ -77,14 +78,6 @@ def _safe_channels(channels: str | None) -> list[str]:
     return list(dict.fromkeys(selected))
 
 
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
-
-
-def _flux_time(value: datetime) -> str:
-    return _utc(value).isoformat().replace("+00:00", "Z")
-
-
 def _parse_time_range(start: datetime | None, end: datetime | None) -> tuple[datetime, datetime]:
     final_end = _utc(end) if end else datetime.now(timezone.utc)
     final_start = _utc(start) if start else final_end - timedelta(hours=1)
@@ -93,17 +86,6 @@ def _parse_time_range(start: datetime | None, end: datetime | None) -> tuple[dat
     if final_end - final_start > MAX_RANGE:
         raise HTTPException(status_code=422, detail="time range may not exceed 7 days")
     return final_start, final_end
-
-
-def _rows(query_api: Any, query: str) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for table in query_api.query(query):
-        for record in table.records:
-            values = dict(record.values)
-            timestamp = record.get_time()
-            values["timestamp"] = _utc(timestamp).isoformat() if timestamp else None
-            rows.append(values)
-    return rows
 
 
 def _fleet_row_key(row: dict[str, Any]) -> tuple[str, str] | None:

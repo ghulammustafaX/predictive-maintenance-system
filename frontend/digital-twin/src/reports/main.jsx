@@ -18,6 +18,18 @@ class ReportBoundary extends React.Component {
   }
 }
 
+function NarrowRange({form,choose}) {
+  const start = Date.parse(form.start+'Z'), end = Date.parse(form.end+'Z');
+  // Split at minute precision. Each boundary belongs only to the later interval.
+  if (end-start < 120000) return null;
+  const mid = new Date(start+Math.floor((end-start)/120000)*60000).toISOString().slice(0,16);
+  return <div className="row">
+    <button onClick={()=>choose({...form,end:mid})}>Use first half</button>
+    <button onClick={()=>choose({...form,start:mid})}>Use second half</button>
+    <small>Split at {mid.replace('T',' ')} UTC. Select a range, then Generate.</small>
+  </div>;
+}
+
 function Filters({form,update,submit,busy}) {
   const field = key => ({name:key,value:form[key],onChange:e=>update({...form,[key]:e.target.value})});
   return <form onSubmit={submit} className="filters" aria-label="Report selection">
@@ -42,6 +54,7 @@ function Dashboard({role, generation}) {
   const revision = useRef(0);
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
+  const [oversized,setOversized] = useState(null);
   const [notice,setNotice] = useState('');
   const active = useRef(null);
   const current = () => Auth.readTokens().generation === generation;
@@ -56,7 +69,7 @@ function Dashboard({role, generation}) {
     if (!current()) return deny('Session changed. Reload to verify access.');
     const controller = new AbortController();
     active.current = controller;
-    setError(''); setNotice(''); setBusy(format || 'report');
+    setError(''); setOversized(null); setNotice(''); setBusy(format || 'report');
     let timer;
     const deadline = new Promise((_,reject)=>{
       timer = setTimeout(()=>{controller.abort(); reject(Error());},30000);
@@ -71,7 +84,12 @@ function Dashboard({role, generation}) {
       } else setReport({snapshot,data:result,revision:++revision.current});
     } catch (e) {
       if (e.status === 401 || e.status === 403 || !current()) return deny('Report access denied or session expired.');
-      setError(e.status===422 ? 'Invalid or oversized selection. Narrow the filters or reduce detail rows.' :
+      if (Number.isSafeInteger(e.sourceLimit) && e.sourceLimit > 0) {
+        setOversized(snapshot.form);
+        setError('More than '+e.sourceLimit+' source records. Shorten the UTC range or select a dataset, unit or run. Detail rows only changes page size.');
+        return;
+      }
+      setError(e.status===422 ? 'Check the filters and date range. For a large export, reduce detail rows.' :
         e.status===429 ? 'Too many requests. Wait before retrying.' :
         controller.signal.aborted ? 'Request timed out. Try again.' :
         format ? 'Download failed. Your displayed report is unchanged. Try again.' :
@@ -113,6 +131,9 @@ function Dashboard({role, generation}) {
       <header><small>Predictive maintenance</small><h1>Reports &amp; analytics</h1></header>
       <Filters form={form} update={update} submit={submit} busy={!!busy}/>
       {error && <p role="alert">{error}</p>}
+      {oversized === form && <NarrowRange form={form} choose={range=>{
+        update(range); setError(''); setOversized(null);
+      }}/>}
       <div role="status">{busy ? (busy==='report'?'Generating report…':'Preparing '+busy.toUpperCase()+'…') : notice}</div>
       {report && <>
         <div className="row applied">
