@@ -1,0 +1,3 @@
+-r ../backend/requirements-module12.txt
+pytest>=9,<10
+pypdf>=6.10,<7
