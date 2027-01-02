@@ -226,6 +226,48 @@ jobs:
               raise SystemExit('Incomplete Module 10 acceptance')
           PY
 
+  module11:
+    name: Offline Module 11 acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      APP_ENV: test
+      SMTP_HOST: ''
+      ALERT_KAFKA_SERVERS: ''
+      DATABASE_URL: sqlite://
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/module10-constraints.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install backend and DOM test dependencies
+        run: |
+          python -m pip install 'pytest>=9,<10' -r backend/requirements.txt -c tests/module10-constraints.txt
+          (cd frontend/digital-twin && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Build the Digital Twin and verify React and ASGI contracts
+        run: |
+          (cd frontend/digital-twin && npm run build)
+          node --check frontend/digital-twin/dist/app.js
+          python -m pytest -q -ra --junitxml=module11.xml tests/module11_*_checks.py
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('module11.xml').iter('testcase'))
+          suites = {case.get('classname', '').split('.')[-1] for case in cases}
+          required = {'fleet', 'frontend', 'dashboard', 'integration'}
+          if (len(cases) < 19 or any(c.find('skipped') is not None for c in cases)
+                  or any(f'module11_{name}_checks' not in suites for name in required)):
+              raise SystemExit('Incomplete Module 11 acceptance')
+          PY
+
   broker-integration:
     name: Isolated Kafka and MQTT integration
     runs-on: ubuntu-24.04
@@ -519,7 +561,7 @@ jobs:
 
   final-acceptance:
     name: Final Module 03 acceptance gate
-    needs: [regression, broker-integration, influxdb-integration, module08, module09, module10]
+    needs: [regression, broker-integration, influxdb-integration, module08, module09, module10, module11]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -559,6 +601,11 @@ jobs:
         if: always()
         env:
           RESULT: ${{ needs.module10.result }}
+        run: test "$RESULT" = success
+      - name: Require successful Module 11 acceptance
+        if: always()
+        env:
+          RESULT: ${{ needs.module11.result }}
         run: test "$RESULT" = success
       - name: Require passing final acceptance
         if: always()
