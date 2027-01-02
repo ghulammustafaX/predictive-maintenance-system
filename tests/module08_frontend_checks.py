@@ -339,6 +339,17 @@ assert.equal(safeInt('0'), 0);
 assert.ok(sensorPercent(0) > 0);
 for (const value of [true, {}, [], 'invalid', null]) assert.equal(formatTimestamp(value), '--');
 assert.equal(sourceTimeMillis('1970-01-01T00:00:00Z'), 0);
+const state = {selectedEngine:'FD001-12',fleet:[],selectedRunId:null};
+const elements = new Proxy({}, {get: (obj,key) => obj[key] ??= {style:{}}});
+const renderRunOptions=()=>{}, renderTable=()=>{}, updateIngestionChart=()=>{}, renderEmptySensors=()=>{};
+let status;
+const setOnlineState=(kind,message)=>{status={kind,message};};
+eval(src.slice(src.indexOf('function renderTelemetry('),src.indexOf('function showError(')));
+renderTelemetry({points:[{timestamp:'bad', cycle:42}]}, {status:'healthy'});
+assert.equal(status.kind,'stale');
+assert.match(status.message,/No usable timestamp/);
+assert.equal(elements.latestCycle.textContent,'--');
+assert.equal(elements.lastUpdate.textContent,'--');
 """], cwd=ROOT, check=True)
 
 

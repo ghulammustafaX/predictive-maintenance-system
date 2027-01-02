@@ -760,7 +760,8 @@ function renderTelemetry(payload, selectedFleetEngine) {
     state.lastSuccessTime = new Date();
     state.hasRenderedData = state.hasRenderedData || points.length > 0;
     const future = isFutureTimestamp(latest?.timestamp);
-    const engineStatus = future ? 'future' : selectedFleetEngine?.status || 'offline';
+    const invalidTime = points.length > 0 && !latest;
+    const engineStatus = invalidTime ? 'stale' : future ? 'future' : selectedFleetEngine?.status || 'offline';
     const normalizedEngineStatus = engineStatus === 'healthy'
         ? 'live'
         : engineStatus === 'warning'
@@ -770,10 +771,11 @@ function renderTelemetry(payload, selectedFleetEngine) {
                 : 'offline';
     setOnlineState(
         normalizedEngineStatus,
-        points.length
+        latest
             ? future
                 ? `Future timestamp for ${state.selectedEngine}; telemetry is not considered current.`
                 : `Last point from ${state.selectedEngine} at cycle ${valueOrDash(latest.cycle, 0)}.`
+            : invalidTime ? `No usable timestamp for ${state.selectedEngine}.`
             : `No telemetry points were returned for ${state.selectedEngine} in the bounded time range.`
     );
     elements.streamCount.textContent = nf.format(points.length);
@@ -781,7 +783,8 @@ function renderTelemetry(payload, selectedFleetEngine) {
     const cycle = safeInt(latest?.cycle);
     elements.latestCycle.textContent = cycle === null ? '--' : nf.format(cycle);
     elements.freshnessMetric.textContent = ageSeconds == null ? '--' : formatAge(ageSeconds);
-    elements.snapshotLabel.textContent = latest ? `${state.selectedEngine} • Cycle ${valueOrDash(latest.cycle, 0)}` : `${state.selectedEngine} • No points in range`;
+    elements.snapshotLabel.textContent = latest ? `${state.selectedEngine} • Cycle ${valueOrDash(latest.cycle, 0)}`
+        : invalidTime ? `${state.selectedEngine} • Invalid timestamps` : `${state.selectedEngine} • No points in range`;
     elements.lastUpdate.textContent = latest ? formatTimestamp(latest.timestamp) : '--';
     elements.freshnessText.textContent = ageSeconds == null ? '--' : formatAge(ageSeconds);
     elements.unitText.textContent = state.selectedEngine || '--';
