@@ -99,6 +99,7 @@ export default function Dashboard({api,role}) {
       <a href="./index.html" aria-current="page">Digital Twin</a>
       <a href="../dashboard/alerts.html">Alerts</a><a href="../dashboard/anomalies.html">Anomalies</a>
       <a href="../dashboard/work-orders.html">Work orders</a><a href="../dashboard/maintenance-calendar.html">Calendar</a>
+      {['admin','maintenance_engineer'].includes(role) && <a href="./reports.html">Reports</a>}
       {role==='admin' && <a href="../dashboard/users.html">Users</a>}
       <span>{role.replaceAll('_',' ')}</span>
     </nav>

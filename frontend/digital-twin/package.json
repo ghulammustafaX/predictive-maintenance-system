@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.jsx --bundle --minify --outfile=dist/app.js",
+    "build": "esbuild src/main.jsx --bundle --minify --outfile=dist/app.js && node build-reports.mjs",
     "test": "node --test tests/fleet.test.mjs tests/frontend.test.mjs"
   },
   "dependencies": {

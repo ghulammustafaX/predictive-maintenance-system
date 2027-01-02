@@ -4,8 +4,8 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-module12.txt ./
+RUN pip install --no-cache-dir -r requirements-module12.txt
 
 COPY . .
 
