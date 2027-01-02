@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Engine fleet · PMS Digital Twin</title>
+  <link rel="stylesheet" href="../authentication/auth-shared.css">
+  <link rel="stylesheet" href="../dashboard/dashboard.css">
+  <link rel="stylesheet" href="dist/app.css">
+  <link rel="icon" href="../assets/favicon/favicon-light.svg">
+</head>
+<body>
+  <div id="twin"><p role="status">Loading engine fleet…</p></div>
+  <script>
+    window.PMS_LOGIN_PATH = '../authentication/login.html';
+    window.PMS_PROFILE_PATH = '../authentication/profile.html';
+    window.PMS_CHANGE_PASSWORD_PATH = '../authentication/change-password.html';
+  </script>
+  <script src="../authentication/auth-shared.js"></script>
+  <script defer src="dist/app.js"></script>
+</body>
+</html>
