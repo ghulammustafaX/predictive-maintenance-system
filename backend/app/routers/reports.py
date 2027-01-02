@@ -8,13 +8,14 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import mean
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import report_exports
 from app.database import get_db
 from app.models import AnomalyRecord, UserRole
 from app.rbac import require_role
@@ -333,3 +334,42 @@ def performance(q: Filters):
 def summary(q: Filters, db=Depends(get_db)):
     return dict(scope=q, rul=trends(q), anomalies=anomaly_counts(q, db),
                 maintenance=maintenance_counts(q, db), model_performance=evaluations(q))
+
+
+Report = Literal["summary", "rul-trends", "anomalies", "maintenance", "model-performance"]
+
+
+@router.get("/{report_type}/export.{file_format}", response_class=Response,
+            responses={200: {"content": {"text/csv": {}, "application/pdf": {}}}})
+def export(report_type: Report, file_format: Literal["pdf", "csv"], q: Filters, db=Depends(get_db)):
+    if report_type == "summary":
+        data = summary(q, db)
+    elif report_type == "rul-trends":
+        data = {"rul": trends(q)}
+    elif report_type == "anomalies":
+        data = {"anomalies": anomaly_counts(q, db)}
+    elif report_type == "maintenance":
+        data = {"maintenance": maintenance_counts(q, db)}
+    else:
+        data = {"model_performance": evaluations(q)}
+
+    try:
+        tables = report_exports.bounded_tables(q, data)
+        if file_format == "pdf":
+            title = {"summary": "Maintenance summary", "rul-trends": "RUL trends",
+                     "anomalies": "Anomaly frequency", "maintenance": "Maintenance effectiveness",
+                     "model-performance": "Model performance"}[report_type]
+            content = report_exports.pdf_bytes(title, tables)
+            media = "application/pdf"
+        else:
+            content = report_exports.csv_bytes(tables)
+            media = "text/csv"
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "Report generation unavailable") from None
+    filename = f"pms-{report_type}-{q.start:%Y%m%d}-{q.end:%Y%m%d}.{file_format}"
+    return Response(content, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
