@@ -203,11 +203,15 @@ const df = new Intl.DateTimeFormat('en-US', {
     second: '2-digit'
 });
 
-function valueOrDash(value, digits = 2) {
-    if (value === null || value === undefined || Number.isNaN(Number(value))) {
-        return '--';
-    }
+function readingNumber(value) {
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
     const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+}
+
+function valueOrDash(value, digits = 2) {
+    const number = readingNumber(value);
+    if (number === null) return '--';
     if (Math.abs(number) >= 1000 || Number.isInteger(number)) {
         return nf.format(number);
     }
@@ -215,7 +219,7 @@ function valueOrDash(value, digits = 2) {
 }
 
 function safeInt(value) {
-    const number = Number(value);
+    const number = readingNumber(value);
     return Number.isFinite(number) ? Math.round(number) : null;
 }
 
@@ -225,7 +229,7 @@ function formatTimestamp(value) {
 }
 
 function sourceTimeMillis(value) {
-    if (!value) return null;
+    if (typeof value !== 'string' || !value.trim()) return null;
     const milliseconds = new Date(value).getTime();
     return Number.isFinite(milliseconds) ? milliseconds : null;
 }
@@ -257,8 +261,8 @@ function formatAge(seconds) {
 }
 
 function sensorPercent(value, min = 0, max = 9000) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return 0;
+    const number = readingNumber(value);
+    if (number === null) return 0;
     const pct = ((number - min) / (max - min)) * 100;
     return Math.max(8, Math.min(100, pct));
 }
@@ -746,7 +750,9 @@ function renderTelemetry(payload, selectedFleetEngine) {
     state.values = points;
     const latest = points.slice().reverse().find((point) => sourceTimeMillis(point.timestamp) !== null) || null;
     state.latestTelemetryRun = latest?.run_id || null;
+    const previousRun = state.selectedRunId;
     renderRunOptions(points);
+    if (previousRun !== state.selectedRunId) clearRul();
     // Fleet and telemetry timestamps are both source timestamps. Never replace a
     // missing source timestamp with the polling time.
     const ageSeconds = sourceAgeSeconds(latest?.timestamp ?? selectedFleetEngine?.last_seen_at);
@@ -772,17 +778,18 @@ function renderTelemetry(payload, selectedFleetEngine) {
     );
     elements.streamCount.textContent = nf.format(points.length);
     elements.unitCount.textContent = nf.format(state.fleet.length);
-    elements.latestCycle.textContent = latest?.cycle == null ? '--' : nf.format(safeInt(latest.cycle) ?? 0);
+    const cycle = safeInt(latest?.cycle);
+    elements.latestCycle.textContent = cycle === null ? '--' : nf.format(cycle);
     elements.freshnessMetric.textContent = ageSeconds == null ? '--' : formatAge(ageSeconds);
     elements.snapshotLabel.textContent = latest ? `${state.selectedEngine} • Cycle ${valueOrDash(latest.cycle, 0)}` : `${state.selectedEngine} • No points in range`;
     elements.lastUpdate.textContent = latest ? formatTimestamp(latest.timestamp) : '--';
     elements.freshnessText.textContent = ageSeconds == null ? '--' : formatAge(ageSeconds);
     elements.unitText.textContent = state.selectedEngine || '--';
-    elements.windowLabel.textContent = 'Last hour · bounded telemetry query';
+    elements.windowLabel.textContent = '24 hours before and after now';
     elements.freshnessBar.style.width = `${ageSeconds == null ? 0 : Math.max(12, Math.min(100, 100 - Math.min(100, ageSeconds)))}%`;
     elements.unitBar.style.width = `${Math.min(100, state.fleet.length * 8)}%`;
 
-    renderTable(points.slice().reverse(), true, `No telemetry points were returned for ${state.selectedEngine} in the last hour.`);
+    renderTable(points.slice().reverse(), true, `No telemetry points were returned for ${state.selectedEngine} within 24 hours either side of now.`);
     if (latest) renderSensors(latest); else renderEmptySensors();
     updateIngestionChart(points.length, true);
     elements.errorBox.style.display = 'none';
@@ -814,6 +821,8 @@ async function loadDashboard() {
     // Fleet + telemetry get their own generous timeout (30 s).
     // Health runs fire-and-forget on a separate signal so a slow health
     // response never cancels the fleet request.
+    let selectionVersion = state.selectionVersion;
+    const stale = () => state.pageExiting || selectionVersion !== state.selectionVersion;
     const FLEET_TIMEOUT_MS = 30000;
     const timeout = setTimeout(() => controller.abort('request-timeout'), FLEET_TIMEOUT_MS);
     const requestOptions = { cache: 'no-store', signal: controller.signal };
@@ -841,14 +850,15 @@ async function loadDashboard() {
         if (!fleetResponse.ok) throw new Error(`Fleet API returned ${fleetResponse.status}`);
         const fleetPayload = await fleetResponse.json();
         const fleet = Array.isArray(fleetPayload.fleet) ? fleetPayload.fleet : [];
+        if (stale()) return;
         renderFleet(fleet);
+        selectionVersion = state.selectionVersion;
         if (!state.selectedEngine) {
             renderTelemetry({ points: [] }, null);
             return;
         }
 
         const selectedEngine = state.selectedEngine;
-        const selectionVersion = state.selectionVersion;
         const channels = ['time_cycles', ...trackedSensors].join(',');
         const from = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
         const to = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
@@ -867,6 +877,7 @@ async function loadDashboard() {
         console.debug(`[Dashboard] engine telemetry ${telemetryResponse.status} in ${Math.round(performance.now() - telemetryStartedAt)}ms`);
         if (!telemetryResponse.ok) throw new Error(`Telemetry API returned ${telemetryResponse.status}`);
         const telemetryPayload = await telemetryResponse.json();
+        if (stale()) return;
         renderTelemetry(telemetryPayload, fleet.find((engine) => engine.engine_id === selectedEngine));
 
         const runId = state.selectedRunId;
@@ -876,6 +887,7 @@ async function loadDashboard() {
         const rulResult = await Promise.allSettled([
             Auth.authedFetch(rulHistoryUrl, requestOptions),
         ]);
+        if (stale()) return;
         if (rulResult[0].status === 'rejected') {
             console.warn('[Dashboard] RUL request rejected:', rulResult[0].reason);
             showRulError('Could not load the latest RUL prediction.');
@@ -884,10 +896,10 @@ async function loadDashboard() {
             showRulError(`RUL prediction request failed (${rulResult[0].value.status}).`);
         } else {
             const rulPayload = await rulResult[0].value.json();
-            if (selectionVersion === state.selectionVersion && selectedEngine === state.selectedEngine) renderRul(rulPayload);
+            if (!stale()) renderRul(rulPayload);
         }
     } catch (error) {
-        if (state.pageExiting) return;
+        if (stale()) return;
         if (error?.name === 'AbortError') {
             showError('Dashboard request was canceled or timed out.');
             setFleetSelectionStatus('Dashboard request timed out', 'error');
@@ -914,6 +926,8 @@ elements.engineSelect.addEventListener('change', () => {
 
 elements.runSelect?.addEventListener('change', () => {
     state.selectedRunId = elements.runSelect.value || null;
+    state.selectionVersion += 1;
+    clearRul();
     void loadDashboard();
 });
 

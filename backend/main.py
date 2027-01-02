@@ -4,6 +4,7 @@ Authentication & RBAC (new)."""
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -15,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from influxdb_client import InfluxDBClient
 
 from app.config import settings
+from app.influx_rows import _rows, _utc
 from app.database import Base, engine
 from app.routers.auth import router as auth_router
 from app.routers.fleet import router as fleet_router
@@ -31,7 +33,7 @@ INFLUXDB_TOKEN = os.getenv("INFLUXDB_TOKEN")
 INFLUXDB_ORG = os.getenv("INFLUXDB_ORG", "pms-org")
 INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "sensor-data")
 MEASUREMENT = "sensor_telemetry"
-WINDOW_LABEL = "Last 24 hours"
+WINDOW_LABEL = "Last hour"
 
 class _RedactVerificationQuery(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
@@ -100,7 +102,9 @@ def to_number(value: Any) -> float | int | None:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
         return None
     if number.is_integer():
         return int(number)
@@ -108,34 +112,23 @@ def to_number(value: Any) -> float | int | None:
 
 
 def parse_records(query_api, query: str) -> list[dict[str, Any]]:
-    tables = query_api.query(query)
-    rows: list[dict[str, Any]] = []
-
-    for table in tables:
-        for record in table.records:
-            values = record.values
-            row: dict[str, Any] = {
-                "timestamp": record.get_time().astimezone(timezone.utc).isoformat() if record.get_time() else None,
-                "unit_id": to_number(values.get("unit_id")),
-                "time_cycles": to_number(values.get("time_cycles")),
-                "operational_setting_1": to_number(values.get("operational_setting_1")),
-                "operational_setting_2": to_number(values.get("operational_setting_2")),
-                "operational_setting_3": to_number(values.get("operational_setting_3")),
-            }
-
-            for index in range(1, 22):
-                field_name = f"sensor_{index}"
-                row[field_name] = to_number(values.get(field_name))
-
-            rows.append(row)
-
+    rows = []
+    for values in _rows(query_api, query):
+        cycle = values.get("time_cycles")
+        if cycle is None and values.get("_field") == "time_cycles":
+            cycle = values.get("_value")
+        row = {"timestamp": values["timestamp"], "unit_id": to_number(values.get("unit_id")),
+               "time_cycles": to_number(cycle)}
+        for prefix, count in (("operational_setting", 3), ("sensor", 21)):
+            for index in range(1, count + 1):
+                key = f"{prefix}_{index}"
+                row[key] = to_number(values.get(key))
+        rows.append(row)
     return rows
 
 
 def latest_records(query_api, limit: int = 8) -> list[dict[str, Any]]:
-    # Use group() + last() so InfluxDB uses its per-series index and returns
-    # the latest point per series without scanning or sorting the full range.
-    # sort + limit over a large range is O(N log N) and caused 10-18s timeouts.
+    # Preserve the existing single grouped sample until T05 is decided.
     query = f'''
 from(bucket: "{INFLUXDB_BUCKET}")
   |> range(start: -1h)
@@ -161,7 +154,7 @@ def freshness_seconds(timestamp: str | None) -> float | None:
         latest_dt = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return (datetime.now(timezone.utc) - latest_dt).total_seconds()
+    return (datetime.now(timezone.utc) - _utc(latest_dt)).total_seconds()
 
 
 @app.get("/api/health")
