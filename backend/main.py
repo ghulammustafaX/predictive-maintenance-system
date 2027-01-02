@@ -19,7 +19,7 @@ from app.config import settings
 from app.influx_rows import _rows, _utc
 from app.database import Base, engine
 from app.routers.auth import router as auth_router
-from app.routers.fleet import router as fleet_router
+from app.routers.fleet import DEFAULT_DATASET_ID, router as fleet_router
 from app.routers.rul import router as rul_router
 from app.routers.anomalies import router as anomalies_router
 from app.routers.alerts import router as alerts_router
@@ -118,6 +118,7 @@ def parse_records(query_api, query: str) -> list[dict[str, Any]]:
         if cycle is None and values.get("_field") == "time_cycles":
             cycle = values.get("_value")
         row = {"timestamp": values["timestamp"], "unit_id": to_number(values.get("unit_id")),
+               "dataset_id": values.get("dataset_id") or DEFAULT_DATASET_ID,
                "time_cycles": to_number(cycle)}
         for prefix, count in (("operational_setting", 3), ("sensor", 21)):
             for index in range(1, count + 1):
@@ -128,14 +129,23 @@ def parse_records(query_api, query: str) -> list[dict[str, Any]]:
 
 
 def latest_records(query_api, limit: int = 8) -> list[dict[str, Any]]:
-    # Preserve the existing single grouped sample until T05 is decided.
+    # Collapse each series first, then select the newest run for each engine.
+    # Regroup before limiting so the cap applies to the entire response.
+    if not 1 <= limit <= 250:
+        raise ValueError("sample limit must be between 1 and 250")
     query = f'''
 from(bucket: "{INFLUXDB_BUCKET}")
   |> range(start: -1h)
   |> filter(fn: (r) => r._measurement == "{MEASUREMENT}" and r._field == "time_cycles")
-  |> keep(columns: ["_time", "_value", "_field", "_measurement", "unit_id"])
-  |> group()
   |> last()
+  |> filter(fn: (r) => exists r.unit_id and r.unit_id != "")
+  |> keep(columns: ["_time", "_value", "_field", "dataset_id", "unit_id"])
+  |> map(fn: (r) => ({{r with dataset_id: if exists r.dataset_id and r.dataset_id != "" then r.dataset_id else "{DEFAULT_DATASET_ID}"}}))
+  |> group(columns: ["dataset_id", "unit_id"])
+  |> sort(columns: ["_time"], desc: true)
+  |> limit(n: 1)
+  |> group()
+  |> sort(columns: ["_time", "dataset_id", "unit_id"], desc: true)
   |> limit(n: {limit})
 '''
     return parse_records(query_api, query)
@@ -183,21 +193,21 @@ def live_dashboard(user: User = Depends(require_role(UserRole.ADMIN, UserRole.MA
         latest = rows[0] if rows else {}
         latest_ts = latest_timestamp(rows)
         age_seconds = freshness_seconds(latest_ts)
-        unique_unit_count = len({row.get("unit_id") for row in rows if row.get("unit_id") is not None})
+        unique_unit_count = len({(row["dataset_id"], row["unit_id"]) for row in rows
+                                 if row["unit_id"] is not None})
 
         result = {
             "window_label": WINDOW_LABEL,
             "metrics": {
                 "record_count": len(rows),
                 "unique_units": unique_unit_count,
-                "unit_bar_percent": min(100, max(10, unique_unit_count * 4 if unique_unit_count else 0)),
+                "unit_bar_percent": min(100, unique_unit_count * 4),
             },
             "latest_timestamp": latest_ts,
             "latest_age_seconds": age_seconds,
             "latest_records": rows[:8],
             "latest_record": latest,
         }
-        print(f"[Dashboard API] Returning {len(rows)} records, {unique_unit_count} units")  # Debug log
         return result
     finally:
         client.close()

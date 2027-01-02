@@ -263,3 +263,55 @@ def test_stale_claims_are_reviewed_without_resending(sessions, smtp, caplog):
     with sessions.begin() as db:
         db.add(AlertAudit(alert_id=first.alert_id, action="email_result"))
     assert mail.unresolved_claims(sessions) == [second]
+
+
+def test_provider_review_after_lost_result_is_append_only(sessions, smtp, capsys):
+    add(sessions)
+    feed(sessions, {})
+    alert, = rows(sessions)
+
+    def crash(mapper, connection, audit):
+        if audit.action == "email_result":
+            raise OperationalError("interrupted", None, None)
+
+    event.listen(AlertAudit, "before_insert", crash)
+    try:
+        with pytest.raises(OperationalError):
+            mail.dispatch(sessions, alert.id)
+    finally:
+        event.remove(AlertAudit, "before_insert", crash)
+    claim = str(smtp.return_value.send_message.call_args.args[0]["X-PMS-Claim-ID"])
+    command = ["--reconcile", claim, "--outcome", "accepted", "--evidence", "OPS-42", "--worker-stopped"]
+    with pytest.raises(SystemExit):
+        mail.main(sessions, command)  # Too early, dispatch could be in progress.
+    with sessions.begin() as db:
+        entry = db.get(AlertAudit, claim)
+        entry.timestamp -= timedelta(minutes=16)
+    mail.main(sessions, [])
+    assert f"claim={claim}" in capsys.readouterr().out
+    mail.main(sessions, command)
+    assert not mail.unresolved_claims(sessions) and not mail.pending(sessions)
+    with pytest.raises(SystemExit):
+        mail.main(sessions, command)
+    mail.dispatch(sessions, alert.id)
+    smtp.return_value.send_message.assert_called_once()
+    actions = audits(sessions)
+    assert "email_claimed" in actions and "email_result" not in actions
+    assert actions["email_reconciled"] == "provider=accepted evidence=OPS-42"
+
+
+@pytest.mark.parametrize("worker_stopped,outcome,evidence", [
+    (False, "accepted", "OPS-42"), (True, "unknown", "OPS-42"),
+    (True, "mixed", ""), (True, "rejected", "admin@example.test"),
+])
+def test_review_requires_provider_evidence_and_worker_confirmation(
+        sessions, smtp, worker_stopped, outcome, evidence):
+    feed(sessions, {})
+    alert, = rows(sessions)
+    with sessions.begin() as db:
+        db.add(AlertAudit(id="old", alert_id=alert.id, action="email_claimed",
+                          timestamp=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)))
+    with pytest.raises(ValueError):
+        mail.reconcile(sessions, "old", outcome=outcome, evidence=evidence, worker_stopped=worker_stopped)
+    assert len(mail.unresolved_claims(sessions)) == 1
+    smtp.assert_not_called()

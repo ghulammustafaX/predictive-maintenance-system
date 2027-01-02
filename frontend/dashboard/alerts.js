@@ -60,7 +60,7 @@
         const states = new Map([
             ['email_pending', 'Pending'], ['email_claimed', 'Claimed · outcome not recorded'],
             ['email_duplicate', 'Suppressed duplicate'], ['email_no_recipients', 'No eligible recipients'],
-            ['email_unconfigured', 'Email not configured'],
+            ['email_unconfigured', 'Email not configured'], ['email_reconciled', 'Operator review recorded'],
         ]);
         if (entry.action !== 'email_result') return states.get(entry.action) || 'Unrecognized email record';
         const counts = typeof entry.detail === 'string' &&
@@ -74,8 +74,9 @@
     function mailSummary(entries) {
         const mail = entries.filter(item => item.action.startsWith('email_'));
         const final = mail.filter(item => ['email_result', 'email_unconfigured', 'email_no_recipients'].includes(item.action));
-        const evidence = final.length ? final : mail.filter(item => item.action !== 'email_duplicate');
-        const state = evidence.find(item => item.action === 'email_claimed') || evidence.at(-1);
+        const state = final.at(-1) || mail.find(item => item.action === 'email_reconciled')
+            || mail.find(item => item.action === 'email_claimed')
+            || mail.filter(item => item.action !== 'email_duplicate').at(-1);
         const parts = state ? [mailLabel(state)] : [];
         if (mail.some(item => item.action === 'email_duplicate')) parts.push('Suppressed duplicate');
         if (parts.some(label => label.includes('SMTP accepted'))) parts.push('SMTP acceptance does not confirm inbox delivery.');

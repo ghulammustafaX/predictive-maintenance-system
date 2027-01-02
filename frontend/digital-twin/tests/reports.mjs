@@ -82,7 +82,7 @@ for (const fmt of ['pdf','csv']) {
   button.click(); button.click();
   await ui.done(fmt.toUpperCase()+' download requested');
   const [filename,blob]=ui.files.at(-1);
-  assert.equal(filename,'pms-summary-20250101-20250102.'+fmt);
+  assert.equal(filename,'pms-summary-20250101T0000Z-20250102T0000Z-offset10.'+fmt);
   assert.deepEqual(Buffer.from(await blob.arrayBuffer()),Buffer.from(fixtures[fmt],'base64'));
   assert.equal(ui.requests.at(-1).search,applied.search);
   assert.equal(ui.requests.at(-1).pathname,'/api/reports/summary/export.'+fmt);
@@ -109,7 +109,43 @@ for (const [half,start,end] of [['first','2025-01-01T00:00','2025-01-01T12:00'],
   assert.equal(ui.d.querySelector('[name=start]').value,start);
   assert.equal(ui.d.querySelector('[name=end]').value,end);
   assert.equal(ui.requests.length,before);
+  assert.ok(!ui.button('Download CSV'));
+  ui.status=200;
+  ui.button('Generate').click();
+  await ui.done('sensor_2');
+  assert.equal(ui.requests.at(-1).searchParams.get('offset'),'0');
+  ui.status=422;
 }
+// A dense second half can be divided again without discarding the earlier interval.
+ui.button('Generate').click();
+await ui.done('5000 source records');
+ui.button('Use first half').click();
+await ui.done('Interval 2 of 3');
+const ranges = [];
+ui.button('Previous interval').click();
+await ui.done('Interval 1 of 3');
+ui.status=200;
+for (let i=0;i<3;i++) {
+  if (i) {
+    ui.button('Next interval').click();
+    await ui.done('Interval '+(i+1)+' of 3');
+  }
+  ui.button('Generate').click();
+  await ui.done('sensor_2');
+  const params = ui.requests.at(-1).searchParams;
+  ranges.push([params.get('start'),params.get('end')]);
+  assert.equal(params.get('run_id'),'different');
+  ui.button('Download CSV').click();
+  await ui.done('CSV download requested.');
+  assert.equal(ui.requests.at(-1).searchParams.toString(),params.toString());
+}
+assert.deepEqual(ranges,[
+  ['2025-01-01T00:00:00Z','2025-01-01T12:00:00Z'],
+  ['2025-01-01T12:00:00Z','2025-01-01T18:00:00Z'],
+  ['2025-01-01T18:00:00Z','2025-01-02T00:00:00Z']
+]);
+assert.equal(new Set(ui.files.slice(-3).map(([name])=>name)).size,3);
+assert.ok(ui.button('Next interval').disabled);
 for (const [detail,expected] of [
   ['PDF exceeds 200 pages. Narrow the filters or choose CSV.', 'PDF exceeds 200 pages'],
   ['Row too large for PDF. Choose CSV.', 'too large for PDF'],

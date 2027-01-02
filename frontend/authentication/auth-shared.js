@@ -98,7 +98,7 @@ function authFetch(path, options = {}, read = response => response) {
     throw new AuthError('Invalid API request.');
   }
   return authTimed(async signal => {
-    const response = await fetch(API_BASE + path, {...options, signal, redirect: 'error'});
+    const response = await fetch(API_BASE + path, {...options, signal, redirect: 'error', cache: 'no-store'});
     return read(response);
   }, options.signal);
 }
@@ -122,21 +122,57 @@ function isTokenPair(data) {
     typeof data.refresh_token === 'string' && Boolean(data.refresh_token);
 }
 
+// Browser cleanup only. The API still verifies signatures, expiry and revocation.
+// Access expiry alone must never discard a refreshable session.
+function sessionDeadline(session) {
+  const token = session.refreshToken || session.accessToken;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null; // Opaque tokens have no local expiry hint.
+  const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+  if (!Number.isSafeInteger(payload.exp) || !Number.isSafeInteger(payload.session_exp)) return 0;
+  return Math.min(payload.exp, payload.session_exp) * 1000;
+}
+
+let cleanupTimer;
+function scheduleSessionCleanup() {
+  globalThis.clearTimeout?.(cleanupTimer);
+  const session = Auth.readTokens();
+  if (!session.accessToken) return;
+  const deadline = sessionDeadline(session);
+  if (deadline === null) return;
+  // Reread the active generation when the timer fires. Another tab may have
+  // rotated or replaced this session. Long lifetimes can exceed setTimeout's limit.
+  cleanupTimer = setTimeout(scheduleSessionCleanup, Math.min(deadline - Date.now(), 2147483647));
+}
+
 const Auth = {
   refreshPromise: null,
 
   readTokens() {
+    let raw;
     try {
-      return JSON.parse(localStorage.getItem('pms_session')) || {};
+      raw = localStorage.getItem('pms_session');
+      if (raw === null) return {};
+      const session = JSON.parse(raw);
+      if (typeof session?.generation === 'string' && session.generation &&
+          typeof session.accessToken === 'string' && session.accessToken &&
+          (session.refreshToken === undefined || typeof session.refreshToken === 'string')) {
+        const deadline = sessionDeadline(session);
+        if (deadline === null || deadline > Date.now()) return session;
+      }
     } catch {
-      return {};
+      // Corrupt records cannot be used for a new request.
+      if (raw === undefined) return {};
     }
+    if (localStorage.getItem('pms_session') === raw) localStorage.removeItem('pms_session');
+    return {};
   },
 
   saveTokens(accessToken, refreshToken, generation = undefined) {
     // A login is a new browser session; rotation preserves the local generation.
     generation ??= globalThis.crypto?.randomUUID?.() || String(Date.now()) + ':' + Math.random();
     localStorage.setItem('pms_session', JSON.stringify({accessToken, refreshToken, generation}));
+    scheduleSessionCleanup();
     localStorage.removeItem('pms_access_token');
     localStorage.removeItem('pms_refresh_token');
   },
@@ -150,6 +186,7 @@ const Auth = {
   },
 
   clearTokens() {
+    globalThis.clearTimeout?.(cleanupTimer);
     localStorage.removeItem('pms_session');
     localStorage.removeItem('pms_access_token');
     localStorage.removeItem('pms_refresh_token');
@@ -192,19 +229,24 @@ const Auth = {
   },
 
   async authedFetch(path, options = {}) {
-    const generation = this.readTokens().generation;
+    const {generation, accessToken} = this.readTokens();
+    if (!accessToken) {
+      this.navigate(LOGIN_PATH);
+      throw new AuthError('Session expired', 401);
+    }
     const current = () => this.readTokens().generation === generation;
     const doFetch = token => authFetch(path, {
       ...options,
       headers: {...(options.headers || {}), Authorization: 'Bearer ' + token},
     });
 
-    let attempted = this.getAccessToken();
+    let attempted = accessToken;
     let response = await doFetch(attempted);
     if (!current()) throw new AuthError('Your session changed. Reload and try again.');
     if (response.status === 401 && this.getRefreshToken() && await this.tryRefresh(attempted)) {
-      if (!current()) throw new AuthError('Your session changed. Reload and try again.');
-      attempted = this.getAccessToken();
+      const rotated = this.readTokens();
+      if (rotated.generation !== generation) throw new AuthError('Your session changed. Reload and try again.');
+      attempted = rotated.accessToken;
       response = await doFetch(attempted);
     }
     if (!current()) throw new AuthError('Your session changed. Reload and try again.');
@@ -263,9 +305,13 @@ const Auth = {
   async logout() {
     const generation = this.readTokens().generation;
     const current = () => this.readTokens().generation === generation;
-    const submit = () => current() && authFetch('/api/auth/logout', {
-      method: 'POST', headers: {Authorization: 'Bearer ' + this.getAccessToken()},
-    });
+    const submit = () => {
+      const session = this.readTokens();
+      if (!session.accessToken || session.generation !== generation) return;
+      return authFetch('/api/auth/logout', {
+        method: 'POST', headers: {Authorization: 'Bearer ' + session.accessToken},
+      });
+    };
     try {
       if (this.refreshPromise) await this.refreshPromise;
       const response = await this.withSessionLock(submit);
@@ -282,6 +328,12 @@ const Auth = {
     }
   },
 };
+
+scheduleSessionCleanup();
+window.addEventListener?.('pageshow', scheduleSessionCleanup);
+window.addEventListener?.('storage', event => {
+  if (event.key === 'pms_session' || event.key === null) scheduleSessionCleanup();
+});
 
 /** Renders a small account menu — avatar initials, name/role, a link to
  * the profile settings page, and a real button-styled sign-out — into

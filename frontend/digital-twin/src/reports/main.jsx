@@ -18,15 +18,17 @@ class ReportBoundary extends React.Component {
   }
 }
 
-function NarrowRange({form,choose}) {
+function NarrowRange({form,choose,count}) {
   const start = Date.parse(form.start+'Z'), end = Date.parse(form.end+'Z');
   // Split at minute precision. Each boundary belongs only to the later interval.
-  if (end-start < 120000) return null;
+  if (end-start < 120000 || count >= 64)
+    return <p>Cannot split further. Narrow by dataset, unit or run.</p>;
   const mid = new Date(start+Math.floor((end-start)/120000)*60000).toISOString().slice(0,16);
+  const halves = [{...form,end:mid},{...form,start:mid}];
   return <div className="row">
-    <button onClick={()=>choose({...form,end:mid})}>Use first half</button>
-    <button onClick={()=>choose({...form,start:mid})}>Use second half</button>
-    <small>Split at {mid.replace('T',' ')} UTC. Select a range, then Generate.</small>
+    <button onClick={()=>choose(halves,0)}>Use first half</button>
+    <button onClick={()=>choose(halves,1)}>Use second half</button>
+    <small>Split at {mid.replace('T',' ')} UTC. Select a range, then Generate. Both halves stay available.</small>
   </div>;
 }
 
@@ -51,6 +53,9 @@ function Filters({form,update,submit,busy}) {
 function Dashboard({role, generation}) {
   const [form,update] = useState(defaults);
   const [report,setReport] = useState(null);
+  // Store only the unsaved filter choices. Each read stays within the server's cap.
+  const [intervals,setIntervals] = useState([]);
+  const position = intervals.indexOf(form);
   const revision = useRef(0);
   const [busy,setBusy] = useState('');
   const [error,setError] = useState('');
@@ -58,6 +63,22 @@ function Dashboard({role, generation}) {
   const [notice,setNotice] = useState('');
   const active = useRef(null);
   const current = () => Auth.readTokens().generation === generation;
+
+  function selectInterval(ranges,index) {
+    setIntervals(ranges);
+    update(ranges[index]);
+    setReport(null);
+    setError('');
+    setNotice('');
+    setOversized(null);
+  }
+
+  function split(halves,index) {
+    const ranges = intervals.length ? [...intervals] : [form];
+    const at = intervals.length ? position : 0;
+    ranges.splice(at,1,...halves);
+    selectInterval(ranges,at+index);
+  }
 
   function deny(message) {
     active.current?.abort();
@@ -129,11 +150,15 @@ function Dashboard({role, generation}) {
       <a href="../dashboard/work-orders.html">Work orders</a><span>{role.replaceAll('_',' ')}</span></nav>
     <main>
       <header><small>Predictive maintenance</small><h1>Reports &amp; analytics</h1></header>
-      <Filters form={form} update={update} submit={submit} busy={!!busy}/>
+      <Filters form={form} update={next=>{setIntervals([]);update(next);}} submit={submit} busy={!!busy}/>
+      {position>=0 && <div className="row pager" aria-label="Report intervals">
+        <button disabled={!!busy || position===0} onClick={()=>selectInterval(intervals,position-1)}>Previous interval</button>
+        <span>Interval {position+1} of {intervals.length}</span>
+        <button disabled={!!busy || position===intervals.length-1} onClick={()=>selectInterval(intervals,position+1)}>Next interval</button>
+        <small>Generate each interval separately. Totals and downloads cover the selected interval only. Editing filters clears the interval list.</small>
+      </div>}
       {error && <p role="alert">{error}</p>}
-      {oversized === form && <NarrowRange form={form} choose={range=>{
-        update(range); setError(''); setOversized(null);
-      }}/>}
+      {oversized === form && <NarrowRange form={form} choose={split} count={intervals.length}/>}
       <div role="status">{busy ? (busy==='report'?'Generating report…':'Preparing '+busy.toUpperCase()+'…') : notice}</div>
       {report && <>
         <div className="row applied">

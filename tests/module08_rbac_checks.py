@@ -258,3 +258,35 @@ def test_classic_live_cycle_and_window():
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), "-Infinity", 10**400])
 def test_classic_live_unsafe_number(value):
     assert main.to_number(value) is None
+
+
+def test_live_counts_composite_engines_with_bounded_preview(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    client = MagicMock()
+    api = client.query_api.return_value
+    monkeypatch.setattr(main, "get_client", lambda: client)
+    now = datetime.now(timezone.utc)
+    records = [
+        SimpleNamespace(values={"dataset_id": dataset, "unit_id": str(unit),
+                                "_field": "time_cycles", "_value": 10},
+                        get_time=lambda n=i: now - timedelta(seconds=n))
+        for i, (dataset, unit) in enumerate(
+            [("FD002", 1)] + [("FD001", unit) for unit in range(1, 10)])
+    ]
+    api.query.return_value = [SimpleNamespace(records=records)]
+    data = main.live_dashboard(user=MagicMock())
+    query = api.query.call_args.args[0]
+    assert query.index('last()') < query.index('group(columns: ["dataset_id", "unit_id"])')
+    assert query.index('sort(columns: ["_time"], desc: true)') < query.index('limit(n: 1)')
+    assert query.index('limit(n: 1)') < query.index('group()') < query.index('limit(n: 250)')
+    assert data["metrics"]["unique_units"] == data["metrics"]["record_count"] == 10
+    assert len(data["latest_records"]) == 8
+    assert data["latest_record"]["dataset_id"] == "FD002"
+    assert data["latest_timestamp"] == now.isoformat()
+    client.close.assert_called_once()
+    api.query.return_value = []
+    empty = main.live_dashboard(user=MagicMock())
+    assert empty["metrics"] == {"record_count": 0, "unique_units": 0, "unit_bar_percent": 0}
+    assert empty["latest_records"] == []

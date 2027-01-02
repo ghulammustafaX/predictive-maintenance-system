@@ -372,7 +372,8 @@ def export(report_type: Report, file_format: Literal["pdf", "csv"], q: Filters, 
         raise
     except Exception:
         raise HTTPException(503, "Report generation unavailable") from None
-    filename = f"pms-{report_type}-{q.start:%Y%m%d}-{q.end:%Y%m%d}.{file_format}"
+    filename = (f"pms-{report_type}-{q.start:%Y%m%dT%H%M%S%fZ}-"
+                f"{q.end:%Y%m%dT%H%M%S%fZ}-offset{q.offset}.{file_format}")
     return Response(content, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",

@@ -1,6 +1,8 @@
 """Best-effort alert mail. The audit primary key provides a one-shot dispatch claim."""
+import argparse
 import logging
 import os
+import re
 import smtplib
 import ssl
 import time
@@ -63,9 +65,10 @@ def render(alert):
     return f"PMS {alert.severity} alert: {alert.alert_type}", html
 
 
-def send(address, subject, html):
+def send(address, subject, html, *, claim_id):
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = settings.SMTP_FROM, address, subject
+    message["X-PMS-Claim-ID"] = claim_id
     message.set_content(html, subtype="html")
     for attempt in range(ATTEMPTS):
         if attempt:
@@ -151,7 +154,7 @@ def dispatch(sessions, alert_id):
         action = "email_result"
         for address in recipients.values():
             try:
-                outcome = send(address, subject, html)
+                outcome = send(address, subject, html, claim_id=claim)
             except Exception:
                 outcome = "unknown"
             counts[outcome] += 1
@@ -178,22 +181,52 @@ def pending(sessions, after="", limit=32):
         return db.execute(query).all()
 
 
+REVIEW_OUTCOMES = ("accepted", "rejected", "mixed")
+
+
+def _reviewable():
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=15)
+    outcome = aliased(AlertAudit)
+    return select(AlertAudit.id, AlertAudit.alert_id, AlertAudit.timestamp).where(
+        AlertAudit.action == "email_claimed",
+        AlertAudit.timestamp <= cutoff,
+        ~select(outcome.id).where(
+            outcome.alert_id == AlertAudit.alert_id,
+            outcome.action.in_(("email_result", "email_unconfigured", "email_no_recipients", "email_reconciled")),
+        ).exists(),
+    )
+
+
 def unresolved_claims(sessions, after="", limit=32):
     """Read-only review queue. An old claim may still be in flight, never resend it."""
     if not 1 <= limit <= 100:
         raise ValueError("Invalid review page size")
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=15)
-    outcome = aliased(AlertAudit)
-    query = select(AlertAudit.id, AlertAudit.alert_id, AlertAudit.timestamp).where(
-        AlertAudit.action == "email_claimed", AlertAudit.id > after,
-        AlertAudit.timestamp <= cutoff,
-        ~select(outcome.id).where(
-            outcome.alert_id == AlertAudit.alert_id,
-            outcome.action.in_(("email_result", "email_unconfigured", "email_no_recipients")),
-        ).exists(),
-    ).order_by(AlertAudit.id).limit(limit)
+    query = _reviewable().where(AlertAudit.id > after).order_by(AlertAudit.id).limit(limit)
     with sessions() as db:
         return db.execute(query).all()
+
+
+def reconcile(sessions, claim_id, *, outcome, evidence, worker_stopped):
+    """Append an operator attestation without modifying the claim or submitting email."""
+    if not worker_stopped or outcome not in REVIEW_OUTCOMES:
+        raise ValueError("Confirm the worker stopped and all recipients have a known outcome")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", evidence or ""):
+        raise ValueError("Supply an opaque operations ticket ID without addresses or message content")
+    marker = str(uuid.uuid5(uuid.NAMESPACE_URL, "pms:email-review:" + claim_id))
+    try:
+        with sessions.begin() as db:
+            claim = db.execute(_reviewable().where(AlertAudit.id == claim_id)).one_or_none()
+            if claim is None:
+                raise ValueError("Claim is missing, recent or already has an outcome")
+            # The deterministic audit key also prevents concurrent operators recording
+            # conflicting reviews. Any late worker result retains its own audit entry.
+            db.add(AlertAudit(id=marker, alert_id=claim.alert_id, action="email_reconciled",
+                              detail=f"provider={outcome} evidence={evidence}"))
+    except IntegrityError:
+        with sessions() as db:
+            if db.get(AlertAudit, marker) is None:
+                raise
+        raise ValueError("Claim has already been reviewed") from None
 
 
 @contextmanager
@@ -283,10 +316,30 @@ def notifications(sessions, *, capacity=512, recovery_seconds=30):
         thread.join(timeout=5)
 
 
+def main(sessions, argv=None):
+    parser = argparse.ArgumentParser(description="Review interrupted PMS email claims. Never sends mail.")
+    parser.add_argument("--reconcile", metavar="CLAIM_ID")
+    parser.add_argument("--outcome", choices=REVIEW_OUTCOMES)
+    parser.add_argument("--evidence", help="Operations ticket ID with provider evidence for all recipients")
+    parser.add_argument("--worker-stopped", action="store_true", help="Confirm original delivery stopped")
+    args = parser.parse_args(argv)
+    if args.reconcile:
+        try:
+            reconcile(sessions, args.reconcile, outcome=args.outcome, evidence=args.evidence,
+                      worker_stopped=args.worker_stopped)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print("Review recorded. No email was sent.")
+        return
+    if args.outcome or args.evidence or args.worker_stopped:
+        parser.error("Review options require --reconcile CLAIM_ID")
+    cursor = ""
+    while batch := unresolved_claims(sessions, cursor):
+        for cursor, alert_id, timestamp in batch:
+            print(f"{timestamp.isoformat()}Z  alert={alert_id}  claim={cursor}  delivery unconfirmed")
+
+
 if __name__ == "__main__":
     from app.database import SessionLocal
 
-    cursor = ""
-    while batch := unresolved_claims(SessionLocal, cursor):
-        for cursor, alert_id, timestamp in batch:
-            print(f"{timestamp.isoformat()}Z  alert={alert_id}  delivery unconfirmed")
+    main(SessionLocal)
