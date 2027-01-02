@@ -1,0 +1,88 @@
+#twin {max-width:1420px; margin:auto; padding:0 clamp(16px,4vw,56px) 48px; overflow-wrap:anywhere}
+#twin :is(nav,.line,.tools) {display:flex; align-items:center; flex-wrap:wrap; gap:14px}
+#twin nav {padding:22px 0; border-bottom:1px solid var(--border); gap:12px 22px}
+#twin a {font-size:.92rem; color:var(--text); text-decoration:none}
+#twin a:first-child {font-weight:800; margin-right:auto}
+#twin a:is(:hover,[aria-current]) {text-decoration:underline 3px var(--accent); text-underline-offset:7px}
+#twin header {margin-top:32px}
+#twin :is(h1,h2) {margin:0; color:var(--text); letter-spacing:-.035em}
+#twin h1 {font-size:clamp(2rem,4vw,3rem)}
+#twin h2 {font-size:1.25rem}
+#twin p {margin:10px 0; line-height:1.5; color:var(--muted); font-size:.9rem}
+#twin :is(.summary,.cards) {display:grid; gap:14px; margin:22px 0}
+#twin .summary {grid-template-columns:repeat(6,minmax(0,1fr))}
+#twin .cards {grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+#twin :is(.summary>div,article,.details) {border-radius:var(--radius-lg); padding:20px; background:var(--surface-strong); border:1px solid var(--border); box-shadow:var(--shadow)}
+#twin .summary>div {padding:14px; font-size:.85rem}
+#twin .summary>div:first-child {background:#8b2020; color:white}
+#twin strong {display:block; font-size:1.85rem; margin-top:8px; font-variant-numeric:tabular-nums}
+#twin .signal {display:inline-flex; align-items:center; gap:6px; font-size:.85rem; text-transform:capitalize}
+#twin .signal::before {content:""; border-radius:100%; background:var(--muted); width:9px; height:9px}
+#twin .healthy::before {background:#139968}
+#twin .warning::before {background:#dc9112}
+#twin .critical::before {background:#ec3a43}
+#twin .unknown::before {background:transparent; border:1px solid var(--muted)}
+#twin .tools {align-items:end}
+#twin label {display:grid; min-width:0; gap:6px; flex:1 1 180px; font-size:.85rem}
+#twin :is(button,input,select) {min-width:0; padding:10px 14px; font:inherit; border-radius:9px; border:1px solid var(--border); background:var(--surface-strong); color:var(--text); min-height:44px}
+#twin button {font-size:.9rem; cursor:pointer; font-weight:600}
+#twin button:disabled {opacity:.5; cursor:default}
+#twin article button {width:100%; margin-top:8px}
+#twin :is(.primary,button:hover:not(:disabled),[aria-pressed=true]) {background:#8b2020; color:white}
+#twin :focus-visible {outline:3px solid #458cd9; outline-offset:3px}
+#twin .line {justify-content:space-between}
+#twin dl {display:grid; grid-template-columns:repeat(2,1fr); gap:16px; border-block:1px solid var(--border); padding:16px 0; margin:14px 0}
+#twin dt {font-size:.82rem; color:var(--muted)}
+#twin dd {margin:4px 0 0; font-weight:600}
+#twin :is(.chosen,.details) {border-color:var(--accent)}
+#twin .details dl {grid-template-columns:repeat(4,1fr)}
+#twin [role=alert] {border-left:4px solid #ec3a43; padding:12px}
+@media(max-width:950px){#twin .summary {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:570px){
+  #twin :is(.summary,.details dl) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #twin .tools>* {flex-basis:100%}
+  #twin nav a:first-child {width:100%}
+}
+
+#twin .plots {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:14px; margin-top:18px}
+#twin figure {margin:0; min-width:0; padding:16px; background:var(--bg); border-radius:12px}
+#twin figcaption {font-weight:600; border-left:4px solid var(--trace); padding-left:10px}
+#twin figure svg {display:block; width:100%; margin:14px 0}
+#twin figure small {font-size:.74rem; color:var(--muted)}
+#twin summary {cursor:pointer; padding:14px 0 4px}
+#twin .samples {max-height:230px; overflow:auto}
+#twin .samples table {width:100%; font-size:.82rem; text-align:left}
+#twin .samples :is(th,td) {padding:6px; border-bottom:1px solid var(--border)}
+#twin .tools form {flex:1.5 1 260px; min-width:0}
+
+#twin .records {border-top:1px solid var(--border); margin-top:20px; padding-top:16px; min-width:0}
+#twin .records ul {padding:0; list-style:none; max-height:390px; overflow:auto}
+#twin .records li {padding:12px 4px; border-bottom:1px solid var(--border); line-height:1.6}
+#twin .records small {display:block; color:var(--muted)}
+#twin .records button {margin-top:6px}
+#twin .alert-pin {color:var(--status-danger)}
+#twin .anomaly-pin {color:#995500}
+[data-theme="dark"] #twin .anomaly-pin {color:#ffbf69}
+#twin .overlay-controls {display:flex; flex-wrap:wrap; gap:18px; border:0; padding:10px 0; margin-top:16px}
+#twin .overlay-controls label {display:flex; align-items:center; flex:none; cursor:pointer}
+#twin input[type=checkbox] {min-height:20px; width:18px; accent-color:var(--accent)}
+
+#twin .twin {padding:16px; margin-block:16px; background:var(--bg); border-radius:14px}
+#twin .engine-view {display:grid; grid-template-columns:minmax(0,1fr) 200px; align-items:center; gap:18px}
+#twin .twin svg {width:100%; display:block}
+#twin .twin text {fill:currentColor}
+#twin .gauge {text-align:center}
+#twin .twin small {display:block; margin-top:4px}
+#twin .stations {display:flex; gap:12px; flex-wrap:wrap}
+#twin .stations b {display:block; font-size:.82rem}
+#twin .stations button {min-width:44px; margin:4px 4px 0 0}
+#twin .stations button:has(small) {border:2px solid var(--status-danger)}
+#twin .engine text {font-size:18px}
+#twin .engine .alert-pin {fill:var(--status-danger)}
+#twin .samples:focus-visible {outline-offset:-3px}
+@media(max-width:780px){
+  #twin .engine-view {grid-template-columns:minmax(0,1fr)}
+  #twin .gauge {max-width:200px; justify-self:center}
+  #twin .engine-view>div:first-child {overflow-x:auto}
+  #twin svg.engine {min-width:530px}
+}
