@@ -114,6 +114,7 @@ services:
   backend:
     build: ./backend
     container_name: pms-backend
+    command: ["uvicorn", "reporting:app", "--host", "0.0.0.0", "--port", "8000"]
     depends_on:
       influxdb:
         condition: service_started

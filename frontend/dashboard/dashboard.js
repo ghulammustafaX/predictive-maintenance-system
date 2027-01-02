@@ -12,8 +12,10 @@ let sidebarEvents;
 async function renderSidebarProfile() {
     const el = document.getElementById('pms-account-strip');
     if (!el) return;
-    if (!Auth.isLoggedIn()) return;
     const revision = ++sidebarRevision;
+    const reports = document.getElementById('navReports');
+    if (reports) reports.style.display = 'none';
+    if (!Auth.isLoggedIn()) return;
     let user;
     try {
         user = await Auth.fetchMe();
@@ -107,6 +109,7 @@ async function renderSidebarProfile() {
         Auth.logout();
     });
 
+    if (reports && ['admin', 'maintenance_engineer'].includes(user.role)) reports.style.display = '';
     const navUsers = document.getElementById('navUsers');
     if (navUsers) navUsers.style.display = user.role === 'admin' ? '' : 'none';
 }
