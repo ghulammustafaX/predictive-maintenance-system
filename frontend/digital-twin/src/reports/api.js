@@ -42,6 +42,15 @@ function normalize(type, raw) {
   return data;
 }
 
+// Render only reviewed messages. Server diagnostics can contain private details.
+const validationAdvice = new Map([
+  ['PDF exceeds 200 pages. Narrow the filters or choose CSV.', 'PDF exceeds 200 pages. Narrow the filters or choose CSV.'],
+  ['Row too large for PDF. Choose CSV.', 'A row is too large for PDF. Choose CSV.'],
+  ['Export too large. Narrow the report selection.', 'Export too large. Narrow the filters or shorten the date range.'],
+  ['Duplicate report parameter', 'Check for duplicate report filters.'],
+  ['Evaluation directory exceeds 256 entries', 'Ask an administrator to check the evaluation directory limit.']
+]);
+
 export async function request(snapshot, format, signal) {
   const {type, query} = snapshot;
   const suffix = format ? '/export.'+format : '';
@@ -49,7 +58,12 @@ export async function request(snapshot, format, signal) {
     {signal,cache:'no-store'});
   if (!response.ok) {
     const sourceLimit = response.status === 422 && Number(response.headers.get('X-Report-Source-Limit'));
-    throw Object.assign(Error(), {status:response.status, sourceLimit});
+    let advice;
+    if (response.status === 422 && !sourceLimit) {
+      const body = await response.json().catch(() => null);
+      advice = validationAdvice.get(body?.detail);
+    }
+    throw Object.assign(Error(), {status:response.status, sourceLimit, advice});
   }
   if (!format) return normalize(type, await response.json());
   const mime = format === 'pdf' ? 'application/pdf' : 'text/csv';

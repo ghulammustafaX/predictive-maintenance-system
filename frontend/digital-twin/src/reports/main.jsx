@@ -86,10 +86,10 @@ function Dashboard({role, generation}) {
       if (e.status === 401 || e.status === 403 || !current()) return deny('Report access denied or session expired.');
       if (Number.isSafeInteger(e.sourceLimit) && e.sourceLimit > 0) {
         setOversized(snapshot.form);
-        setError('More than '+e.sourceLimit+' source records. Shorten the UTC range or select a dataset, unit or run. Detail rows only changes page size.');
+        setError('More than '+e.sourceLimit+' source records. Shorten the UTC range or select a dataset, unit or run. Changing the page size will not reduce the source count.');
         return;
       }
-      setError(e.status===422 ? 'Check the filters and date range. For a large export, reduce detail rows.' :
+      setError(e.status===422 ? (e.advice || 'Check the filters and date range, then try again.') :
         e.status===429 ? 'Too many requests. Wait before retrying.' :
         controller.signal.aborted ? 'Request timed out. Try again.' :
         format ? 'Download failed. Your displayed report is unchanged. Try again.' :

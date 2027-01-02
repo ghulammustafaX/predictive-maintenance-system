@@ -321,3 +321,72 @@ def test_session_pages_restrict_scripts_and_preserve_bootstrap():
         assert directives["form-action"] == "'self'"
         if page.name in {"reset-password.html", "verify-email.html"}:
             assert '<meta name="referrer" content="no-referrer">' in markup
+
+
+def test_classic_readings_and_timestamps():
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+const src = require('fs').readFileSync('frontend/dashboard/dashboard.js', 'utf8');
+const nf = new Intl.NumberFormat('en-US'), df = new Intl.DateTimeFormat('en-US');
+eval(src.slice(src.indexOf('function readingNumber'), src.indexOf('// Render dynamic elements')));
+for (const value of [null, undefined, '', '   ', false, Infinity, 'NaN']) {
+    assert.equal(valueOrDash(value), '--');
+    assert.equal(sensorPercent(value), 0);
+    assert.equal(safeInt(value), null);
+}
+assert.equal(valueOrDash(0), '0');
+assert.equal(safeInt('0'), 0);
+assert.ok(sensorPercent(0) > 0);
+for (const value of [true, {}, [], 'invalid', null]) assert.equal(formatTimestamp(value), '--');
+assert.equal(sourceTimeMillis('1970-01-01T00:00:00Z'), 0);
+const state = {selectedEngine:'FD001-12',fleet:[],selectedRunId:null};
+const elements = new Proxy({}, {get: (obj,key) => obj[key] ??= {style:{}}});
+const renderRunOptions=()=>{}, renderTable=()=>{}, updateIngestionChart=()=>{}, renderEmptySensors=()=>{};
+let status;
+const setOnlineState=(kind,message)=>{status={kind,message};};
+eval(src.slice(src.indexOf('function renderTelemetry('),src.indexOf('function showError(')));
+renderTelemetry({points:[{timestamp:'bad', cycle:42}]}, {status:'healthy'});
+assert.equal(status.kind,'stale');
+assert.match(status.message,/No usable timestamp/);
+assert.equal(elements.latestCycle.textContent,'--');
+assert.equal(elements.lastUpdate.textContent,'--');
+"""], cwd=ROOT, check=True)
+
+
+def test_classic_run_switch_discards_old_responses():
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert/strict');
+const src = require('fs').readFileSync('frontend/dashboard/dashboard.js', 'utf8');
+const code = src.slice(src.indexOf('async function loadDashboard()'), src.indexOf('const refreshButton ='));
+async function verify(stage) {
+    const state = {hasRenderedData:true, selectedEngine:'FD001-1', selectedRunId:'a', selectionVersion:0};
+    let change, cleared=0, errors=0, commits=0, telemetry=0, requests=0;
+    const elements={engineSelect:{addEventListener(){}},runSelect:{value:'b',addEventListener(_,cb){change=cb;}}};
+    const API_BASE='', trackedSensors=[], fetch=async()=>({ok:true}), setSystemHealth=()=>{};
+    const clearRul=()=>cleared++, renderFleet=()=>{}, renderTelemetry=()=>telemetry++;
+    const showError=()=>errors++, showRulError=showError, setFleetSelectionStatus=()=>{};
+    const renderRul=()=>commits++;
+    const Auth={authedFetch:async path=>{
+        if (path.includes('fleet')) {
+            if (++requests===2) return new Promise(()=>{});
+            return {ok:true,json:async()=>({fleet:[]})};
+        }
+        if (path.includes('telemetry')) return {ok:true,json:async()=>{
+            if (stage==='telemetry') change();
+            return {};
+        }};
+        if (stage==='failure') { change(); throw Error('old request'); }
+        return {ok:true,json:async()=>{change(); if(stage==='decode') throw Error('old JSON'); return {};}};
+    }};
+    // Use inert timers so the queued refresh can stay pending.
+    const setTimeout=()=>0, clearTimeout=()=>{};
+    await eval(code+'\nloadDashboard()');
+    assert.equal(state.selectedRunId,'b');
+    assert.equal(cleared,1);
+    assert.equal(requests,2);
+    assert.equal(telemetry,stage==='telemetry'?0:1);
+    assert.equal(errors+commits,0);
+}
+(async()=>{for (const stage of ['telemetry','success','failure','decode']) await verify(stage);})()
+    .catch(e=>{console.error(e);process.exitCode=1;});
+"""], cwd=ROOT, check=True)

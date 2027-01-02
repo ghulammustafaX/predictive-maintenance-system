@@ -234,3 +234,27 @@ def test_influx_readers_copy_rows_and_normalize_utc():
         assert reader._flux_time(stamp) == '2026-01-01T00:00:00Z'
         assert reader._flux_time(datetime(2026, 1, 1)) == '2026-01-01T00:00:00Z'
     assert values == {'value': 12}
+
+
+def test_classic_live_cycle_and_window():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    api = MagicMock()
+    api.query.return_value = [SimpleNamespace(records=[
+        SimpleNamespace(values={"unit_id": "12", "_field": "time_cycles", "_value": 42},
+                        get_time=lambda: datetime(2026, 1, 1)),
+        SimpleNamespace(values={"_field": "sensor_1", "_value": 88}, get_time=lambda: None),
+        SimpleNamespace(values={"time_cycles": 0}, get_time=lambda: None),
+    ])]
+    rows = main.latest_records(api)
+    assert [row["time_cycles"] for row in rows] == [42, None, 0]
+    assert rows[0]["timestamp"] == "2026-01-01T00:00:00+00:00"
+    assert rows[0]["unit_id"] == 12 and rows[0]["sensor_1"] is None
+    assert "range(start: -1h)" in api.query.call_args.args[0]
+    assert main.WINDOW_LABEL == "Last hour"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), "-Infinity", 10**400])
+def test_classic_live_unsafe_number(value):
+    assert main.to_number(value) is None

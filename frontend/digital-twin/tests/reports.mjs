@@ -29,6 +29,7 @@ function mount(role) {
     assert.ok(u.pathname.startsWith('/api/reports/'));
     assert.equal(options.cache,'no-store');
     requests.push(u);
+    if (ui.detail) return Response.json({detail:ui.detail},{status:422});
     if (ui.status === 422) return new Response('private detail',{status:422,headers:{'X-Report-Source-Limit':'5000'}});
     if (ui.status !== 200) return new Response('private detail',{status:ui.status});
     if (ui.invalid) return new Response('<html>invalid</html>');
@@ -109,6 +110,19 @@ for (const [half,start,end] of [['first','2025-01-01T00:00','2025-01-01T12:00'],
   assert.equal(ui.d.querySelector('[name=end]').value,end);
   assert.equal(ui.requests.length,before);
 }
+for (const [detail,expected] of [
+  ['PDF exceeds 200 pages. Narrow the filters or choose CSV.', 'PDF exceeds 200 pages'],
+  ['Row too large for PDF. Choose CSV.', 'too large for PDF'],
+  ['Export too large. Narrow the report selection.', 'Export too large'],
+  ['private detail', 'Check the filters and date range']
+]) {
+  ui.detail=detail;
+  ui.button('Download PDF').click();
+  await ui.done(expected);
+  assert.ok(!ui.text().includes('private detail'));
+  assert.ok(!ui.button('Use first half'));
+}
+ui.detail=null;
 ui.status=503;
 ui.button('Generate').click();
 await ui.done('Report unavailable');
