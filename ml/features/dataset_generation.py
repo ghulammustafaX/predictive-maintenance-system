@@ -139,7 +139,7 @@ def generate(input_dir: Path, output_dir: Path, *, seed=RANDOM_SEED, val_fractio
     versions = {'python': '.'.join(map(str, sys.version_info[:3])), 'numpy': np.__version__,
                 'pandas': pd.__version__, 'scikit_learn': sklearn.__version__}
     preprocessing_manifest = {'schema_version': 'raw-24-v1', 'feature_order': FEATURE_COLUMNS,
-        'missing_policy': 'per-unit forward fill, backfill, training median fallback',
+        'missing_policy': 'per-unit forward fill, training median fallback',
         'outlier_z_threshold': OUTLIER_Z_THRESHOLD, 'software_versions': versions, 'datasets': preprocessing}
     preprocessing_bytes = _json(preprocessing_manifest).encode('utf-8')
     preprocessing_identity = _sha(preprocessing_bytes)

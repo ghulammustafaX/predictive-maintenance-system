@@ -220,3 +220,17 @@ const response = (value, headers = {}) => ({
     run = subprocess.run(["node", "-e", script], cwd=root, env=os.environ | {"NODE_PATH": modules},
                          capture_output=True, text=True, timeout=20, check=False)
     assert run.returncode == 0, run.stderr
+
+def test_admin_timestamp_fallback_and_timezone():
+    path = Path(__file__).resolve().parents[1] / 'frontend/dashboard/users.js'
+    source = path.read_text(encoding='utf-8')
+    start = source.index('function formatTs(')
+    script = source[start:source.index('\n}', start) + 2] + """
+const assert = require('node:assert/strict');
+for (const input of [null, 42, {}, '', '  ', 'not-a-date']) assert.equal(formatTs(input), '--');
+const utc = formatTs('2026-01-01T04:00:00Z');
+assert.notEqual(utc, '--');
+assert.equal(formatTs('2026-01-01T04:00:00'), utc);
+assert.equal(formatTs('2026-01-01T09:00:00+05:00'), utc);
+"""
+    subprocess.run(['node', '-e', script], check=True)

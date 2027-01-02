@@ -220,11 +220,8 @@ function safeInt(value) {
 }
 
 function formatTimestamp(value) {
-    if (!value) {
-        return '--';
-    }
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? '--' : df.format(date);
+    const milliseconds = sourceTimeMillis(value);
+    return milliseconds === null ? '--' : df.format(milliseconds);
 }
 
 function sourceTimeMillis(value) {
@@ -234,9 +231,8 @@ function sourceTimeMillis(value) {
 }
 
 function sourceAgeSeconds(value) {
-    const milliseconds = sourceTimeMillis(value);
-    if (milliseconds === null) return null;
-    const offsetSeconds = (Date.now() - milliseconds) / 1000;
+    const offsetSeconds = sourceOffsetSeconds(value);
+    if (offsetSeconds === null) return null;
     // Return null for future timestamps to avoid showing misleading "1s ago"
     return offsetSeconds < 0 ? null : offsetSeconds;
 }
@@ -875,7 +871,7 @@ async function loadDashboard() {
 
         const runId = state.selectedRunId;
         const rulHistoryUrl = runId
-            ? `/api/engines/${encodeURIComponent(selectedEngine)}/rul/history?points=200&run_id=${encodeURIComponent(runId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString())}`
+            ? `/api/engines/${encodeURIComponent(selectedEngine)}/rul/history?points=200&run_id=${encodeURIComponent(runId)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
             : rulUrl;
         const rulResult = await Promise.allSettled([
             Auth.authedFetch(rulHistoryUrl, requestOptions),

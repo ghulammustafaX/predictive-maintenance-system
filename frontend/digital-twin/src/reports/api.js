@@ -47,7 +47,10 @@ export async function request(snapshot, format, signal) {
   const suffix = format ? '/export.'+format : '';
   const response = await Auth.authedFetch('/api/reports/'+type+suffix+'?'+query,
     {signal,cache:'no-store'});
-  if (!response.ok) throw Object.assign(Error(), {status:response.status});
+  if (!response.ok) {
+    const sourceLimit = response.status === 422 && Number(response.headers.get('X-Report-Source-Limit'));
+    throw Object.assign(Error(), {status:response.status, sourceLimit});
+  }
   if (!format) return normalize(type, await response.json());
   const mime = format === 'pdf' ? 'application/pdf' : 'text/csv';
   if (response.headers.get('content-type')?.split(';')[0] !== mime) throw Error();

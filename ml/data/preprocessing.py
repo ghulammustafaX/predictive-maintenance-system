@@ -62,11 +62,13 @@ def _identity_columns(df: pd.DataFrame) -> list[str]:
 def handle_missing_values(
     df: pd.DataFrame,
     fallback_medians: dict[str, float] | None = None,
-    backfill: bool = True,
+    backfill: bool = False,
 ) -> pd.DataFrame:
-    """Forward-fill missing sensor/setting readings per engine unit, then
-    back-fill any leading gaps by default. Streaming callers set
-    ``backfill=False`` so leading gaps use persisted training medians."""
+    """Use prior readings within the same run, then fitted training medians.
+
+    Never estimate a fallback from the incoming batch. Explicit backfill is
+    for reproducing legacy offline results only and can use future cycles.
+    """
     identities = _identity_columns(df)
     df = df.sort_values(identities + ["time_cycles"]).copy()
     try:
@@ -77,14 +79,8 @@ def handle_missing_values(
     if backfill:
         filled = filled.groupby([df[c] for c in identities], sort=False).bfill()
     df[FEATURE_COLUMNS] = filled
-    remaining_na = df[FEATURE_COLUMNS].isna().sum().sum()
-    if remaining_na:
-        medians = (
-            fallback_medians
-            if fallback_medians is not None
-            else df[FEATURE_COLUMNS].median().to_dict()
-        )
-        df[FEATURE_COLUMNS] = df[FEATURE_COLUMNS].fillna(medians)
+    if fallback_medians is not None and filled.isna().any().any():
+        df[FEATURE_COLUMNS] = filled.fillna(fallback_medians)
     if not np.isfinite(df[FEATURE_COLUMNS].to_numpy(dtype=float)).all():
         raise ValueError("missing sensor or setting value has no finite replacement")
     return df

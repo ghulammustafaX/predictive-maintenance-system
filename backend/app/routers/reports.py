@@ -88,7 +88,11 @@ Filters = Annotated[Scope, Query()]
 
 def bounded(rows):
     if len(rows) > CAP:
-        raise HTTPException(422, "Over 5000 records. Narrow the report filters.")
+        raise HTTPException(
+            422, f"Over {CAP} source records. Shorten the UTC interval or filter by "
+            "dataset, unit or run. Page size does not change the source limit.",
+            headers={"X-Report-Source-Limit": str(CAP)},
+        )
     return rows
 
 

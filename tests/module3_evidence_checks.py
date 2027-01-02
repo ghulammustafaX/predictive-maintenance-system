@@ -80,7 +80,17 @@ def test_export_ownership_applies_only_inside_evidence_directory(tmp_path, monke
     monkeypatch.setenv('M3_EVIDENCE_DIR', str(root))
     monkeypatch.setenv('M3_EVIDENCE_UID', '123')
     monkeypatch.setenv('M3_EVIDENCE_GID', '456')
-    monkeypatch.setattr(module3_evidence.os, 'chown', lambda path, uid, gid: calls.append((path, uid, gid)))
+    monkeypatch.setattr(module3_evidence.os, 'chown', lambda path, uid, gid: calls.append((path, uid, gid)), raising=False)
     write_json(root / 'result.json', {'ok': True})
     write_json(tmp_path / 'other.json', {'ok': True})
     assert calls == [(root / 'result.json', 123, 456)]
+
+
+def test_unsupported_export_ownership_is_explicit(tmp_path, monkeypatch):
+    import module3_evidence
+    monkeypatch.setenv('M3_EVIDENCE_DIR', str(tmp_path))
+    monkeypatch.setenv('M3_EVIDENCE_UID', '123')
+    monkeypatch.setenv('M3_EVIDENCE_GID', '456')
+    monkeypatch.delattr(module3_evidence.os, 'chown', raising=False)
+    with pytest.raises(OSError, match='ownership is unsupported'):
+        write_json(tmp_path / 'result.json', {'ok': True})

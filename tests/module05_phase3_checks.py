@@ -118,13 +118,12 @@ def test_feature_contract_detects_tampering(generated, tmp_path):
         load_feature_contract(path)
 
 
-def test_module04_leading_gap_backfill_depends_on_future_observation():
-    """Characterize protected offline behavior; it is not causal for missing input."""
+def test_module04_leading_gap_is_independent_of_future_observation():
     frame = pd.DataFrame([{**{c: 1. for c in FEATURE_COLUMNS}, 'unit_id': 1, 'time_cycles': 1},
                           {**{c: 2. for c in FEATURE_COLUMNS}, 'unit_id': 1, 'time_cycles': 2}])
     frame.loc[0, 'sensor_1'] = np.nan
     changed = frame.copy(); changed.loc[1, 'sensor_1'] = 9.
     first = handle_missing_values(frame, {c: 0. for c in FEATURE_COLUMNS})
     second = handle_missing_values(changed, {c: 0. for c in FEATURE_COLUMNS})
-    assert first.loc[first.time_cycles == 1, 'sensor_1'].iloc[0] == 2.
-    assert second.loc[second.time_cycles == 1, 'sensor_1'].iloc[0] == 9.
+    assert first.sensor_1.tolist() == [0., 2.]
+    assert second.sensor_1.tolist() == [0., 9.]

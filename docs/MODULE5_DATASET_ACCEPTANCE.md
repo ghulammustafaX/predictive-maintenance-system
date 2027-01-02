@@ -10,7 +10,7 @@ The versioned manifest records each final NPZ's SHA-256, shapes, dtypes, feature
 
 Module 04 left-pads short histories by repeating the first observed feature row. The dataset manifest records each test unit's observed length, padding count, final observed cycle and policy. A 30-row window may therefore contain fewer than 30 distinct observations. The RUL label belongs to its final observed cycle. Padding remains within an engine history.
 
-Module 04 offline imputation forward-fills, then backfills leading missing values, then uses training medians. Leading backfill may use a later reading, so the complete pipeline is not strictly causal for all possible missing inputs. The prior read-only census found no missing or non-finite feature values in the local FD001–FD004 source files; this is not a guarantee for other inputs.
+When a reading is missing, Module 04 uses the last known value from the same engine, dataset and run. For a leading gap, both dataset generation and streaming use the median fitted on the training units. For example, if the first temperature is missing and the training median is 60, the first replacement is 60 even if the next reading is 90. Missing or invalid replacements stop processing. Explicit `backfill=True` reproduces legacy behavior for historical comparisons only. Previously saved datasets and model weights have not been regenerated.
 
 ## Full-data run
 

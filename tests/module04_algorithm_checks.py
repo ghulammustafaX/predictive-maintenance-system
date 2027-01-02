@@ -18,8 +18,8 @@ def test_missing_leading_interior_and_unit_isolation():
     df = frame([(1, 1, {'sensor_1': np.nan}), (1, 2, {'sensor_1': 2.}),
                 (1, 3, {'sensor_1': np.nan}), (2, 1, {'sensor_1': 9.}),
                 (2, 2, {'sensor_1': np.nan})])
-    got = p.handle_missing_values(df)
-    assert got.sensor_1.tolist() == [2., 2., 2., 9., 9.]
+    got = p.handle_missing_values(df, {'sensor_1': 3.})
+    assert got.sensor_1.tolist() == [3., 2., 2., 9., 9.]
 
 
 def test_all_missing_uses_finite_training_fallback():
@@ -34,16 +34,22 @@ def test_missing_run_isolation():
                 (1, 2, {'run_id': 'a', 'sensor_1': 11.}),
                 (1, 1, {'run_id': 'b', 'sensor_1': np.nan}),
                 (1, 2, {'run_id': 'b', 'sensor_1': 20.})])
-    got = p.handle_missing_values(df)
-    assert got[(got.run_id == 'b') & (got.time_cycles == 1)].sensor_1.iloc[0] == 20.
+    got = p.handle_missing_values(df, {'sensor_1': 3.})
+    assert got[(got.run_id == 'b') & (got.time_cycles == 1)].sensor_1.iloc[0] == 3.
 
 
-def test_existing_offline_and_causal_leading_gap_policies_differ():
+def test_offline_and_streaming_use_training_median_for_leading_gap():
     df = frame([(1, 1, {'sensor_1': np.nan}), (1, 2, {'sensor_1': 9.})])
     offline = p.handle_missing_values(df, {'sensor_1': 3.})
     causal = p.handle_missing_values(df.iloc[:1], {'sensor_1': 3.}, backfill=False)
-    assert offline.sensor_1.iloc[0] == 9.
-    assert causal.sensor_1.iloc[0] == 3.
+    assert offline.sensor_1.iloc[0] == causal.sensor_1.iloc[0] == 3.
+
+
+def test_leading_gap_cannot_fit_fallback_from_incoming_batch():
+    df = frame([(1, 1, {'sensor_1': np.nan}), (1, 2, {'sensor_1': 9.})])
+    with pytest.raises(ValueError, match='finite replacement'):
+        p.handle_missing_values(df)
+    assert p.handle_missing_values(df, backfill=True).sensor_1.iloc[0] == 9.
 
 
 def test_outlier_training_bounds_and_constant():

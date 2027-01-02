@@ -1,8 +1,11 @@
 """Deterministic jsdom checks of the shipped authentication scripts and markup."""
 
+import base64
+import hashlib
 import json
 import os
 import queue
+import re
 import subprocess
 from pathlib import Path
 from threading import Thread
@@ -113,6 +116,14 @@ async function mount(page, options = {}) {
 }
 
 async function forms() {
+    const obsolete = new Map([['pms_access_token','old'], ['pms_refresh_token','stale']]);
+    const legacy = await mount('forgot-password', {store:obsolete});
+    assert.equal(legacy.auth.isLoggedIn(), false);
+    assert.equal(legacy.auth.getRefreshToken(), null);
+    assert.equal(obsolete.has('pms_access_token'), false);
+    assert.equal(obsolete.has('pms_refresh_token'), false);
+    legacy.close();
+
     let current = response({}, 401);
     const paths = [];
     const p = await mount('login', {fetch: async (url, opts) => {
@@ -286,3 +297,27 @@ Promise.resolve(({forms, session, sidebar, googleErrors, ...globalThis.acceptanc
 @pytest.mark.parametrize("mode", ["forms", "session", "sidebar", "googleErrors"])
 def test_offline_authentication_dom(mode):
     run_dom(mode)
+
+def test_session_pages_restrict_scripts_and_preserve_bootstrap():
+    pages = list((ROOT / "frontend").glob("*/*.html"))
+    assert pages
+    for page in pages:
+        markup = page.read_text(encoding="utf-8")
+        if "auth-shared.js" not in markup:
+            continue
+        policy = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', markup)
+        assert policy and policy.start() < markup.index("<script"), page
+        allowed = {"'self'"}
+        if page.name in {"login.html", "profile.html", "register.html"}:
+            allowed.add("https://accounts.google.com/gsi/client")
+        if page.parent.name == "dashboard" and page.name == "index.html":
+            allowed.add("https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js")
+        for body in re.findall(r"<script>(.*?)</script>", markup, re.S):
+            digest = hashlib.sha256(body.encode()).digest()
+            allowed.add("'sha256-" + base64.b64encode(digest).decode() + "'")
+        directives = dict(part.strip().split(" ", 1) for part in policy[1].split(";"))
+        assert set(directives["script-src"].split()) == allowed, page
+        assert directives["base-uri"] == directives["object-src"] == "'none'"
+        assert directives["form-action"] == "'self'"
+        if page.name in {"reset-password.html", "verify-email.html"}:
+            assert '<meta name="referrer" content="no-referrer">' in markup

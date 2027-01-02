@@ -236,3 +236,30 @@ def test_pending_intent_is_atomic_with_alert_and_offset(sessions, smtp):
     commit.assert_not_called()
     smtp.assert_not_called()
     assert not rows(sessions) and not rows(sessions, AlertAudit)
+
+
+def test_stale_claims_are_reviewed_without_resending(sessions, smtp, caplog):
+    old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+    for unit in range(1, 7):
+        feed(sessions, {}, unit_id=unit)
+    alerts = rows(sessions)
+    assert len(alerts) == 6
+    with sessions.begin() as db:
+        for i, alert in enumerate(alerts):
+            db.add(AlertAudit(alert_id=alert.id, action="email_pending"))
+            db.add(AlertAudit(id=f"claim-{i}", alert_id=alert.id, action="email_claimed",
+                              timestamp=old if i != 2 else old + timedelta(hours=1)))
+            if i >= 3:
+                action = ("email_result", "email_unconfigured", "email_no_recipients")[i-3]
+                db.add(AlertAudit(alert_id=alert.id, action=action))
+    first, = mail.unresolved_claims(sessions, limit=1)
+    second, = mail.unresolved_claims(sessions, first.id)
+    assert [first.alert_id, second.alert_id] == [a.id for a in alerts[:2]]
+    assert not mail.pending(sessions)
+    with mail.notifications(sessions):
+        wait_for(lambda: "lack outcomes" in caplog.text)
+    assert all(a.id not in caplog.text for a in alerts)
+    smtp.assert_not_called()
+    with sessions.begin() as db:
+        db.add(AlertAudit(alert_id=first.alert_id, action="email_result"))
+    assert mail.unresolved_claims(sessions) == [second]

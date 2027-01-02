@@ -203,7 +203,12 @@ the HTTP session and restart live mode after expiration or a transport failure.
 The server reads the existing telemetry handler over a rolling 30 seconds
 (up to 60 points), sends a snapshot and waits one second before the next read.
 This is WebSocket transport backed by periodic InfluxDB queries, not a Kafka
-subscription. Each connection incurs its own reads. The browser checks
+subscription. Each viewer passes a fresh access check. When two viewers in the
+same API worker request the same engine and run while a read is in progress,
+they share that one storage query. Separate engines, runs, workers and later
+requests read independently. A failed read also releases the group so the next
+request can retry. This does not reduce the number of account checks or
+guarantee a specific reduction under load. The browser checks
 engine, run and timestamps, merges by source time and keeps up to 200 points.
 Stop live mode, change run or clear selection to close the socket. Hidden-tab
 suppression applies to HTTP fleet polling only. RUL and events remain HTTP

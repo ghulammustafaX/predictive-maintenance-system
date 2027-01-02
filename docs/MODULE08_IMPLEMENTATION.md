@@ -27,6 +27,11 @@ The API uses 30-minute access tokens and a seven-day absolute session lifetime b
 
 Web Locks serializes rotation across same-origin tabs where available. Other browsers only coalesce refresh inside a tab. Two concurrent tabs without Web Locks, or a lost response after committed rotation, can trigger the server's fail-closed replay policy. Browser sign-out always clears the local pair, but the server can only revoke the family if it receives an authorized logout. Local-storage bearer tokens remain accessible to scripts running in the origin. No cookie architecture was introduced.
 
+Every page that loads the shared sign-in helper now restricts scripts through a Content Security Policy. It allows local scripts, the exact inline startup snippets identified by their hashes, and specific Google Identity or Chart.js URLs where needed. If you edit a startup snippet, update its hash and run the Module 08 frontend checks. Avoid rewriting inline whitespace when serving the HTML. Test the deployed provider and dashboard flows in a browser.
+
+The helper removes obsolete split token keys. Anyone relying on those keys must sign in again. Current shared sessions keep working. Password reset and email verification pages suppress the referrer so their links stay out of outgoing request headers. These changes reduce exposure while the current session remains readable by permitted scripts.
+
+
 ## Roles and administration
 
 | Permission | Admin | Maintenance Engineer | Floor Operator | Viewer |

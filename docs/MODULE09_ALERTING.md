@@ -39,6 +39,25 @@ The immutable audit trail doubles as a per-alert outbox. The application session
 
 A failed claim write sends nothing and leaves the intent recoverable. A committed claim is never automatically resent. Death after that commit, including before the first SMTP call or between recipients, can leave missing deliveries. Failure to record the result after handoff leaves an unresolved claim. Review provider evidence before any manual resend. Explicit failures after retry exhaustion, unavailable SMTP configuration and no recipients are terminal for that claim. Recovery does not infer inbox receipt or retry unknown submissions.
 
+### Check interrupted deliveries
+
+If a worker stops after claiming an email, the provider may already have
+accepted it. On startup and every 15 minutes, the worker warns if a claim
+at least 15 minutes old has no recorded outcome. This is a review reminder.
+Long deliveries may still be running.
+
+1. From the configured backend directory run `python -m app.alert_email`.
+   This read-only command lists the alert ID and UTC claim time for each
+   outstanding claim. It sends no email.
+2. Open its audit history in Alert Center. Compare the time and alert details
+   against the provider's records. Check whether a worker is still sending.
+3. Record the evidence in the operations log. Keep ambiguous deliveries
+   under review. Never clear a claim or resend solely because it is listed.
+
+A later result removes a claim from the list. An explicit unknown recipient
+count in a recorded result needs separate review in Alert Center. Manual
+review does not change the immutable audit trail.
+
 The worker reports fixed process-local counters via app.alert_email.snapshot() and aggregate logs during scans. queued counts durable intents, saturated counts missed in-memory enqueues, recovered counts recovery dispatch attempts and duplicates counts already-claimed attempts. accepted, failed and unknown count recipient outcomes. retries counts additional SMTP attempts. worker_errors counts processing or recovery exceptions. Counters reset on restart. They contain no recipient labels, message bodies or configuration secrets.
 
 This design needs no migration for pre-claim recovery. For independently resumable recipient retries, propose a dedicated table in a later approved change. It would need one unique alert and recipient pair, a due-time index, attempt count, claim lease, retry schedule and terminal outcomes. Ambiguous submissions must remain quarantined even after lease expiry. Keep the current approach until that broader guarantee is required. Evaluate PostgreSQL scan cost as the audit history grows.

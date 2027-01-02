@@ -50,12 +50,12 @@ def test_dataset_and_run_identities_isolate_fill_and_windows():
     second.loc[second.time_cycles == 1, 'sensor_1'] = np.nan
     second.loc[second.time_cycles == 2, 'sensor_1'] = 20.
     combined = pd.concat([first, second], ignore_index=True)
-    cleaned = handle_missing_values(combined)
-    assert cleaned.loc[(cleaned.dataset_id == 'FD002') & (cleaned.time_cycles == 1), 'sensor_1'].iloc[0] == 20.
+    cleaned = handle_missing_values(combined, {'sensor_1': 3.})
+    assert cleaned.loc[(cleaned.dataset_id == 'FD002') & (cleaned.time_cycles == 1), 'sensor_1'].iloc[0] == 3.
     result = generate_windows(cleaned)
     assert result.X.shape == (2, 30, 24)
     assert result.X[0, -2, FEATURE_COLUMNS.index('sensor_1')] == 8.
-    assert result.X[1, -2, FEATURE_COLUMNS.index('sensor_1')] == 20.
+    assert result.X[1, -2, FEATURE_COLUMNS.index('sensor_1')] == 3.
 
 
 @pytest.mark.parametrize('bad', [None, '', '  ', np.nan, np.inf])
