@@ -74,10 +74,10 @@ export async function request(snapshot, format, signal) {
   return blob;
 }
 
-export function save(blob, {type,form}, format) {
+export function save(blob, {type,form,offset}, format) {
   const link = document.createElement('a');
-  const stamp = date => date.slice(0,10).replaceAll('-','');
-  link.download = 'pms-'+type+'-'+stamp(form.start)+'-'+stamp(form.end)+'.'+format;
+  const stamp = date => date.replace(/[-:]/g,'')+'Z';
+  link.download = 'pms-'+type+'-'+stamp(form.start)+'-'+stamp(form.end)+'-offset'+offset+'.'+format;
   link.href = URL.createObjectURL(blob);
   document.body.append(link);
   try { link.click(); }

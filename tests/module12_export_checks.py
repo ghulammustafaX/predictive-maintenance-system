@@ -143,3 +143,45 @@ def test_oversized_identifier(client, fmt):
         cycle=1, model_version="x"*1025, timestamp="2025-01-01T00:00:00Z", rul=1)]
     response = client.get(BASE+"rul-trends/export."+fmt, params=DATES)
     assert response.status_code == 422 and "content-disposition" not in response.headers
+
+
+def test_dense_history_interval_and_page_coverage(client):
+    """One hundred engines, one reading per minute, split on an actual sample."""
+    from datetime import timedelta, timezone
+    import re
+
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    rows = [dict(dataset_id="FD001", unit_id=str(unit), run_id="run-a",
+                 cycle=minute+1, model_version="lstm", rul=120-minute,
+                 timestamp=(start + timedelta(minutes=minute)).isoformat())
+            for minute in range(60) for unit in range(1, 101)]
+
+    def flux(_client, query):
+        left, right = re.search(r"range\(start: (.*?), stop: (.*?)\)", query).groups()
+        cap = int(re.search(r"limit\(n: (\d+)\)", query)[1])
+        lo, hi = map(datetime.fromisoformat, (left, right))
+        return [r for r in rows if lo <= datetime.fromisoformat(r["timestamp"]) < hi][:cap]
+
+    api.rul._rows.side_effect = flux
+    params = dict(start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat(), limit=500)
+    path = BASE + "rul-trends"
+    for suffix in ("", "/export.csv", "/export.pdf"):
+        assert client.get(path+suffix, params=params).status_code == 422
+    seen, names = [], set()
+    for half in range(2):
+        lo = start + timedelta(minutes=30*half)
+        span = dict(params, start=lo.isoformat(), end=(lo+timedelta(minutes=30)).isoformat())
+        data = client.get(path, params=span).json()
+        assert data["observations"]["total"] == 3000
+        assert data["datasets"][0]["average"] == 105.5 - 30*half
+        for offset in range(0, 3000, 500):
+            response = client.get(path+"/export.csv", params=dict(span, offset=offset))
+            assert response.status_code == 200
+            names.add(response.headers["content-disposition"])
+            records = {}
+            for row in cells(response.content):
+                if row["Section"] == "Prediction history":
+                    records.setdefault(row["Record"], {})[row["Field"]] = row["Value"]
+            seen.extend((int(r["Unit"]), int(r["Cycle"])) for r in records.values())
+    assert len(names) == 12
+    assert sorted(seen) == [(unit, cycle) for unit in range(1, 101) for cycle in range(1, 61)]

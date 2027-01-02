@@ -1,4 +1,5 @@
 """Real ASGI WebSocket and HTTP handlers, synthetic accounts, no live storage."""
+import asyncio
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -9,6 +10,13 @@ import digital_twin as twin
 
 PATH = "/api/engines/FD001-001/stream?run_id=run-a"
 ORIGIN = {"origin": "http://localhost:5500"}
+
+
+@pytest.fixture(autouse=True)
+def clear_frames():
+    twin._recent.clear()
+    yield
+    twin._recent.clear()
 
 
 @pytest.fixture
@@ -118,56 +126,98 @@ def test_selected_run_chain(service, client, monkeypatch):
 
 @pytest.mark.parametrize("failure", [False, True])
 def test_overlapping_reads_share_only_the_same_run(monkeypatch, failure):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
     from types import SimpleNamespace
 
-    started, waiting, release = Event(), Event(), Event()
-
-    class ObservedFuture(twin.Future):
-        def result(self, timeout=None):
-            waiting.set()
-            return super().result(timeout=5)
+    clock = [0.0]
+    monkeypatch.setattr(twin, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(twin, "SessionLocal", MagicMock())
 
     def check(token, db):
         if token == "expired":
             raise twin.HTTPException(401)
         return SimpleNamespace(role=UserRole.VIEWER)
 
-    def read(engine, run_id, **kwargs):
-        if run_id == "run-a" and engine == "FD001-001":
-            started.set()
-            assert release.wait(5)
-            if failure:
-                raise RuntimeError("storage unavailable")
-        return engine, run_id
-
-    monkeypatch.setattr(twin, "SessionLocal", MagicMock())
-    monkeypatch.setattr(twin, "Future", ObservedFuture)
     monkeypatch.setattr(twin, "get_current_user", MagicMock(side_effect=check))
-    monkeypatch.setattr(twin.fleet, "engine_telemetry", MagicMock(side_effect=read))
     key = ("FD001-001", "run-a")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(twin._read, "viewer1", *key)
-        try:
-            assert started.wait(5)
-            second = pool.submit(twin._read, "viewer2", *key)
-            assert waiting.wait(5)
-            assert twin.fleet.engine_telemetry.call_count == 1
-            with pytest.raises(twin.HTTPException):
-                twin._read("expired", *key)
-            assert twin.get_current_user.call_count == 3
-            for other in (("FD001-002", "run-a"), ("FD001-001", "run-b")):
-                assert twin._read("viewer3", *other) == other
-        finally:
-            release.set()
-        for task in (first, second):
-            if failure:
-                with pytest.raises(RuntimeError, match="storage unavailable"):
-                    task.result(timeout=5)
-            else:
-                assert task.result(timeout=5) == key
-    assert not twin._inflight
-    twin.fleet.engine_telemetry.side_effect = None
-    twin._read("viewer1", *key)
-    assert twin.fleet.engine_telemetry.call_count == 4
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def worker(fn, *args):
+            if fn is twin._authorize:
+                return fn(*args)
+            calls.append(args[:2])
+            if args[:2] == key:
+                started.set()
+                await release.wait()
+                if failure:
+                    raise RuntimeError("storage unavailable")
+            return args[:2]
+
+        monkeypatch.setattr(twin, "run_in_threadpool", worker)
+        viewers = [asyncio.create_task(twin._read(str(i), *key)) for i in range(32)]
+        await asyncio.wait_for(started.wait(), 2)
+        assert calls == [key]
+        assert twin.get_current_user.call_count == 32
+        viewers[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await viewers[0]
+        for other in (("FD001-002", "run-a"), ("FD001-001", "run-b")):
+            assert await twin._read("viewer", *other) == other
+        release.set()
+        results = await asyncio.gather(*viewers[1:], return_exceptions=True)
+        assert not twin._inflight
+        if failure:
+            assert all(isinstance(x, RuntimeError) for x in results)
+            with pytest.raises(RuntimeError):
+                await twin._read("retry", *key)
+        else:
+            assert results == [key] * 31
+            clock[0] = 0.1
+            assert await twin._read("later", *key) == key
+            assert calls.count(key) == 1
+            clock[0] = 0.21
+            assert await twin._read("fresh", *key) == key
+        assert calls.count(key) == 2
+        with pytest.raises(twin.HTTPException) as err:
+            await twin._read("expired", *key)
+        assert err.value.status_code == 401
+        assert not twin._inflight
+
+    asyncio.run(scenario())
+
+
+def test_recent_frame_bound_and_worker_query_count(monkeypatch):
+    from types import SimpleNamespace
+    from threading import Lock
+    from time import sleep
+
+    checked, reads = [], []
+    lock = Lock()
+
+    def authorize(token):
+        with lock:
+            checked.append(token)
+        return SimpleNamespace(role=UserRole.VIEWER)
+
+    def query(engine, run, user):
+        reads.append(run)
+        sleep(0.01)
+        return {"engine_id": engine, "points": []}
+
+    monkeypatch.setattr(twin, "_authorize", authorize)
+    monkeypatch.setattr(twin, "_query", query)
+    monkeypatch.setattr(twin, "_MAX_FRAMES", 2)
+    monkeypatch.setattr(twin, "monotonic", lambda: 0.0)
+
+    async def scenario():
+        frames = await asyncio.gather(*(twin._read(str(i), "FD001-001", "a") for i in range(50)))
+        assert len(frames) == len(checked) == 50
+        assert reads == ["a"]
+        for run in ("b", "c", "a"):
+            await twin._read("viewer", "FD001-001", run)
+        assert reads == ["a", "b", "c", "a"]
+        assert len(twin._recent) == 2
+
+    asyncio.run(scenario())

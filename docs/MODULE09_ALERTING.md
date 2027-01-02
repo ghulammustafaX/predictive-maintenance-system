@@ -47,16 +47,31 @@ at least 15 minutes old has no recorded outcome. This is a review reminder.
 Long deliveries may still be running.
 
 1. From the configured backend directory run `python -m app.alert_email`.
-   This read-only command lists the alert ID and UTC claim time for each
-   outstanding claim. It sends no email.
-2. Open its audit history in Alert Center. Compare the time and alert details
-   against the provider's records. Check whether a worker is still sending.
-3. Record the evidence in the operations log. Keep ambiguous deliveries
-   under review. Never clear a claim or resend solely because it is listed.
+   The default command is read-only. It lists alert IDs, claim IDs and UTC times.
+2. Verify that the original worker stopped sending. Match the provider history
+   against the alert time, expected recipients and `X-PMS-Claim-ID` header.
+   Each new message for an alert carries the same claim ID. Older mail may
+   lack the header. A missing log entry alone cannot establish rejection.
+3. Record the operator, supporting provider records and each recipient outcome
+   in a restricted operations ticket. Leave the claim open if the worker
+   might still be sending or any recipient outcome is uncertain.
+4. An authorized operator with backend database access can record the review.
+   Replace the example claim and ticket with the identifiers from steps 1 and 3.
+   Use `accepted` for all accepted, `rejected` for all rejected or `mixed` when
+   both outcomes occurred and every recipient is accounted for.
 
-A later result removes a claim from the list. An explicit unknown recipient
-count in a recorded result needs separate review in Alert Center. Manual
-review does not change the immutable audit trail.
+       python -m app.alert_email --reconcile CLAIM_ID --outcome accepted --evidence OPS-42 --worker-stopped
+
+The command trusts the operator's attestation and does not contact the provider.
+It adds one immutable `email_reconciled` event and keeps the original claim.
+Repeated reviews, claims under 15 minutes old and claims with an existing outcome
+are refused. Only the review status is displayed in Alert Center. Use an opaque
+ticket ID, never an email address, credential or message body.
+
+Both a recorded review and an ordinary worker result remove the claim from the
+review queue. Neither requeues mail. Escalate confirmed failures separately.
+Unknown counts in a recorded `email_result` still need review in Alert Center.
+SMTP acceptance alone cannot establish inbox delivery.
 
 The worker reports fixed process-local counters via app.alert_email.snapshot() and aggregate logs during scans. queued counts durable intents, saturated counts missed in-memory enqueues, recovered counts recovery dispatch attempts and duplicates counts already-claimed attempts. accepted, failed and unknown count recipient outcomes. retries counts additional SMTP attempts. worker_errors counts processing or recovery exceptions. Counters reset on restart. They contain no recipient labels, message bodies or configuration secrets.
 
@@ -75,6 +90,7 @@ All four roles can inspect alerts. Admin and Maintenance Engineer can acknowledg
 | email_pending | Pending at the last recorded step |
 | email_claimed | Claimed, no outcome recorded. A claim can outlive the worker |
 | email_result | Separate SMTP accepted, failed and unknown counts. Acceptance does not establish inbox delivery |
+| email_reconciled | An operator recorded a provider review. This does not trigger redelivery |
 | email_duplicate | Suppressed duplicate dispatch. This leaves any previous outcome visible |
 | email_unconfigured or email_no_recipients | No SMTP configuration or no eligible recipients |
 | Missing or malformed records | No evidence or incomplete record. No success or failure inferred |

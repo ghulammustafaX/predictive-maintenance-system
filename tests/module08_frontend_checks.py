@@ -183,6 +183,7 @@ async function session() {
     }};
     let rotations = 0;
     const fetch = async (url, opts) => {
+        assert.equal(opts.cache, 'no-store');
         if (url.endsWith('/refresh')) {
             rotations++;
             await tick();
@@ -220,6 +221,39 @@ async function session() {
     fallback.close();
     first.close();
     second.close();
+}
+
+async function expiry() {
+    const store = saved();
+    const token = (exp, session_exp=exp) =>
+        'fixture.' + Buffer.from(JSON.stringify({exp,session_exp})).toString('base64url') + '.fixture';
+    let calls = 0;
+    const tab = await mount('index',{dashboard:true,store,fetch:async()=>{calls++;return response({});}});
+    let now = 1000000;
+    tab.window.Date.now = () => now;
+    let fire, delay;
+    tab.window.setTimeout = (fn,ms) => { fire=fn; delay=ms; return 1; };
+    tab.auth.saveTokens(token(999),token(1100,1050));
+    assert.equal(delay,50000);
+    assert.equal(tab.auth.getRefreshToken(),token(1100,1050));
+    const oldTimer = fire;
+    now = 1050000;
+    tab.auth.saveTokens(token(1090),token(1200));
+    oldTimer();
+    assert.equal(tab.auth.getRefreshToken(),token(1200));
+    now = 1200000;
+    fire();
+    assert.equal(store.has('pms_session'),false);
+    await assert.rejects(tab.auth.authedFetch('/api/resource'), /Session expired/);
+    assert.equal(calls,0);
+    store.set('pms_session','{bad JSON');
+    tab.window.dispatchEvent(new tab.window.Event('pageshow'));
+    assert.equal(store.has('pms_session'),false);
+    store.set('pms_session',JSON.stringify({generation:'old',accessToken:token(1),refreshToken:token(2)}));
+    const reloaded = await mount('index',{dashboard:true,store});
+    assert.equal(store.has('pms_session'),false);
+    reloaded.close();
+    tab.close();
 }
 
 async function sidebar() {
@@ -262,7 +296,7 @@ async function googleErrors() {
 
 def run_dom(mode, extra="", handler=None):
     script = HARNESS + extra + """
-Promise.resolve(({forms, session, sidebar, googleErrors, ...globalThis.acceptance})[mode]())
+Promise.resolve(({forms, session, expiry, sidebar, googleErrors, ...globalThis.acceptance})[mode]())
     .catch(error => { console.error(error.stack); process.exitCode = 1; })
     .finally(() => { input.close(); process.stdin.destroy(); });
 """
@@ -294,7 +328,7 @@ Promise.resolve(({forms, session, sidebar, googleErrors, ...globalThis.acceptanc
                 process.kill()
 
 
-@pytest.mark.parametrize("mode", ["forms", "session", "sidebar", "googleErrors"])
+@pytest.mark.parametrize("mode", ["forms", "session", "expiry", "sidebar", "googleErrors"])
 def test_offline_authentication_dom(mode):
     run_dom(mode)
 

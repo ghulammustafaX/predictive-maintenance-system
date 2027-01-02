@@ -203,12 +203,13 @@ the HTTP session and restart live mode after expiration or a transport failure.
 The server reads the existing telemetry handler over a rolling 30 seconds
 (up to 60 points), sends a snapshot and waits one second before the next read.
 This is WebSocket transport backed by periodic InfluxDB queries, not a Kafka
-subscription. Each viewer passes a fresh access check. When two viewers in the
-same API worker request the same engine and run while a read is in progress,
-they share that one storage query. Separate engines, runs, workers and later
-requests read independently. A failed read also releases the group so the next
-request can retry. This does not reduce the number of account checks or
-guarantee a specific reduction under load. The browser checks
+subscription. Each viewer passes a fresh access check. Viewers of the same engine and run in one event loop share an in-flight
+query. Waiting viewers leave the worker pool free. A disconnect cannot cancel
+another viewer's query. Each worker can reuse a successful frame for 200 ms
+after completion, with at most 64 engine/run entries. Failures are never cached.
+All permitted roles currently have identical telemetry access. Revisit the
+cache key before introducing any tenant or role-specific filtering. Validate
+latency, throughput and reconnects on the target deployment. The browser checks
 engine, run and timestamps, merges by source time and keeps up to 200 points.
 Stop live mode, change run or clear selection to close the socket. Hidden-tab
 suppression applies to HTTP fleet polling only. RUL and events remain HTTP
@@ -247,3 +248,14 @@ concurrent socket load and browser performance remain unverified. Specifically,
 FR-11's five-second update objective, UT-42/NFR-01's two-second publish-to-display
 target under load and UT-44/NFR-05's three-second broadband page-load target
 require live measurement. No completed live acceptance is claimed.
+
+### Classic dashboard counts
+
+GET /api/dashboard/live counts the latest cycle sample for each (dataset, unit)
+seen in the preceding hour, across runs. A legacy point without a dataset uses
+FD001. Two readings for FD001 unit 12 count once. FD002 unit 12 counts as a
+second engine. Flux reduces each series before grouping the engines, then
+applies one global limit. Both metrics describe this bounded result, with at
+most 250 engines. The newest eight samples appear in latest_records.
+An empty window returns zero counts and an empty bar. The separate fleet
+status endpoint has a different time window and can include future points.

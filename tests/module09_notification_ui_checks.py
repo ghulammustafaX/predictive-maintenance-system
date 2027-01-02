@@ -12,6 +12,7 @@ from app.models import AlertAudit
 @pytest.mark.parametrize("action,detail,labels", [
     (None, None, ["No email outcome recorded"]),
     ("email_pending", None, ["Pending"]),
+    ("email_reconciled", "provider=mixed evidence=OPS-42", ["Operator review recorded"]),
     ("email_claimed", None, ["Claimed", "outcome not recorded"]),
     ("email_result", "accepted=1 failed=0 unknown=0", ["SMTP accepted", "does not confirm inbox delivery"]),
     ("email_result", "accepted=0 failed=1 unknown=0", ["Failed"]),
@@ -33,7 +34,7 @@ def test_persisted_evidence(api, sessions, action, detail, labels):
     assert client.post(path + "/acknowledge", json={"note": "Checked"}).status_code == 200
     assert client.post(path + "/resolve", json={"note": "Done"}).status_code == 200
     audit = client.get(path + "/audit?limit=25&offset=0")
-    assert "private@example.test" not in audit.text
+    assert "private@example.test" not in audit.text and "OPS-42" not in audit.text
     run_ui("mail", detail=client.get(path).json(), page=client.get("/api/alerts?limit=25").json(),
            audit=audit.json(), labels=labels, lifecycle=True)
 
